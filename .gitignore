@@ -1,0 +1,21 @@
+# Python / Linux
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/build/
+android/app/build/
+android/.idea/
+*.iml
+*.jks
+*.keystore
+
+# Hệ thống & tệp tạm
+.DS_Store
+Thumbs.db
+*.swp

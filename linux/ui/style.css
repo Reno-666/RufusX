@@ -1,0 +1,171 @@
+/* RufusX Design System Tokens - Tuân thủ design-system/rufusx/MASTER.md */
+
+window.rufusx-dark {
+  background-color: #0F172A;
+  color: #F8FAFC;
+}
+
+window.rufusx-dark headerbar {
+  background-color: #0F172A;
+  border-bottom: 1px solid #1E293B;
+}
+
+window.rufusx-dark .rufusx-card,
+window.rufusx-dark list.boxed-list {
+  background-color: #1B2336;
+  border: 1px solid #334155;
+  border-radius: 12px;
+}
+
+window.rufusx-light {
+  background-color: #F8FAFC;
+  color: #0F172A;
+}
+
+window.rufusx-light .rufusx-card,
+window.rufusx-light list.boxed-list {
+  background-color: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 12px;
+}
+
+.rufusx-card {
+  padding: 16px;
+}
+
+.rufusx-status-strip {
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid #334155;
+  background-color: #1B2336;
+}
+
+window.rufusx-light .rufusx-status-strip {
+  background-color: #FFFFFF;
+  border-color: #CBD5E1;
+}
+
+.rufusx-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rufusx-badge-green {
+  background-color: rgba(34, 197, 94, 0.16);
+  color: #4ADE80;
+  border: 1px solid rgba(34, 197, 94, 0.45);
+}
+
+window.rufusx-light .rufusx-badge-green {
+  background-color: #DCFCE7;
+  color: #166534;
+  border-color: #86EFAC;
+}
+
+.rufusx-badge-amber {
+  background-color: rgba(245, 158, 11, 0.16);
+  color: #FBBF24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+window.rufusx-light .rufusx-badge-amber {
+  background-color: #FEF3C7;
+  color: #92400E;
+  border-color: #FCD34D;
+}
+
+.rufusx-badge-blue {
+  background-color: rgba(56, 189, 248, 0.16);
+  color: #38BDF8;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+window.rufusx-light .rufusx-badge-blue {
+  background-color: #E0F2FE;
+  color: #075985;
+  border-color: #7DD3FC;
+}
+
+button.rufusx-cta {
+  background-image: none;
+  background-color: #22C55E;
+  color: #0F172A;
+  font-weight: 700;
+  padding: 12px 24px;
+  border-radius: 10px;
+  border: none;
+  transition: background-color 180ms ease, opacity 180ms ease;
+}
+
+button.rufusx-cta:hover {
+  background-color: #4ADE80;
+}
+
+button.rufusx-cta:disabled {
+  background-color: #334155;
+  color: #94A3B8;
+  opacity: 0.7;
+}
+
+button.rufusx-danger {
+  background-image: none;
+  background-color: #EF4444;
+  color: #FFFFFF;
+  font-weight: 700;
+  padding: 12px 24px;
+  border-radius: 10px;
+  border: none;
+  transition: background-color 180ms ease;
+}
+
+button.rufusx-danger:hover {
+  background-color: #DC2626;
+}
+
+button:focus-visible,
+row:focus-visible {
+  outline: 2px solid #22C55E;
+  outline-offset: 2px;
+}
+
+.rufusx-tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+.rufusx-mono {
+  font-family: monospace;
+  font-size: 12px;
+}
+
+progressbar.rufusx-progress trough {
+  min-height: 10px;
+  border-radius: 999px;
+  background-color: #272F42;
+}
+
+window.rufusx-light progressbar.rufusx-progress trough {
+  background-color: #E2E8F0;
+}
+
+progressbar.rufusx-progress progress {
+  min-height: 10px;
+  border-radius: 999px;
+  background-color: #22C55E;
+}
+
+.rufusx-warning-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background-color: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #FDE68A;
+}
+
+window.rufusx-light .rufusx-warning-box {
+  background-color: #FFFBEB;
+  border-color: #F59E0B;
+  color: #92400E;
+}

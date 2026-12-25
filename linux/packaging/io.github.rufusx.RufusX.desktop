@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RufusX
+GenericName=USB Boot & Rescue ISO Flasher
+Comment=Tạo USB cài đặt Windows/Linux và cứu hộ máy tính bị hỏng
+Exec=rufusx
+Icon=rufusx
+Terminal=false
+Categories=System;Utility;
+Keywords=iso;usb;rufus;bootable;rescue;flash;
+StartupWMClass=io.github.rufusx.RufusX

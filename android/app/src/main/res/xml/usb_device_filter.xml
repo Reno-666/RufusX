@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nhận diện mọi USB Mass Storage Bulk-Only (Class 8, Subclass 6 SCSI, Protocol 80 BOT) -->
+<resources>
+    <usb-device class="8" subclass="6" protocol="80" />
+</resources>
