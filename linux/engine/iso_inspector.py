@@ -23,10 +23,12 @@ class ImageInfo:
     size_bytes: int
     compression: str = "none"  # none, gzip, xz, zstd, bzip2
     is_iso9660: bool = False
+    is_udf: bool = False
     is_el_torito: bool = False
     is_hybrid_mbr: bool = False
     is_gpt: bool = False
     is_windows_iso: bool = False
+    is_android_iso: bool = False
     has_uefi_boot: bool = False
     has_large_wim: bool = False
     large_wim_size: int = 0
@@ -105,8 +107,12 @@ def inspect_image(path: str) -> ImageInfo:
         if b"EL TORITO SPECIFICATION" in head[0x8807:0x8828]:
             info.is_el_torito = True
 
-    # Quét nhanh bên trong ISO bằng 7z (nếu có) để phát hiện Windows ISO và install.wim > 4GB
-    if info.is_iso9660 and shutil.which("7z"):
+    # Kiểm tra chữ ký UDF (BEA01 / NSR02 / NSR03) trong vùng nhận diện 0x8000..0x9000
+    if b"BEA01" in head[0x8000:0x9000] or b"NSR02" in head[0x8000:0x9000] or b"NSR03" in head[0x8000:0x9000]:
+        info.is_udf = True
+
+    # Quét nhanh bên trong ISO bằng 7z cho cả ISO-9660 lẫn UDF thuần (Windows 10/11 ISO)
+    if (info.is_iso9660 or info.is_udf or path.lower().endswith(".iso")) and shutil.which("7z"):
         _inspect_iso_entries_7z(path, info)
 
     # Đề xuất chế độ ghi tối ưu
@@ -114,14 +120,16 @@ def inspect_image(path: str) -> ImageInfo:
         info.recommended_mode = "iso_uefi"
         if info.has_large_wim:
             info.warnings.append(
-                f"Phát hiện tệp cài Windows lớn ({format_bytes(info.large_wim_size)} > 4 GB). "
-                "Nên dùng định dạng exFAT/NTFS hoặc cài wimtools để tự chia tệp khi dùng FAT32."
+                f"Phát hiện Windows ISO có install.wim lớn ({format_bytes(info.large_wim_size)} > 4 GB): "
+                "RufusX sẽ tự tạo 2 phân vùng chuẩn Rufus (exFAT/NTFS + phân vùng boot UEFI:NTFS 1 MB) để PC khởi động cài Windows."
             )
+    elif info.is_android_iso and (info.is_hybrid_mbr or info.is_gpt):
+        info.recommended_mode = "dd_raw"
     elif info.is_hybrid_mbr or info.is_gpt:
         info.recommended_mode = "dd_raw"
-    elif info.is_iso9660 and info.has_uefi_boot:
+    elif (info.is_iso9660 or info.is_udf) and info.has_uefi_boot:
         info.recommended_mode = "iso_uefi"
-        info.warnings.append("ISO không có chữ ký Hybrid MBR: nên dùng chế độ ISO File-Copy (UEFI).")
+        info.warnings.append("ISO không có chữ ký Hybrid MBR: nên dùng chế độ ISO File-Copy (UEFI:NTFS).")
     else:
         info.recommended_mode = "dd_raw"
         if not info.is_bootable:
@@ -159,11 +167,13 @@ def _inspect_iso_entries_7z(path: str, info: ImageInfo) -> None:
 
 
 def _match_entry(entry_path: str, size: int, info: ImageInfo) -> None:
-    if entry_path in ("sources/install.wim", "sources/install.esd", "sources/boot.wim"):
+    if entry_path in ("sources/install.wim", "sources/install.esd", "sources/boot.wim", "bootmgr.efi"):
         info.is_windows_iso = True
         if entry_path.endswith("install.wim") and size > FAT32_MAX_FILE:
             info.has_large_wim = True
             info.large_wim_size = size
+    elif entry_path in ("system.sfs", "system.img", "ramdisk.img", "gearlock"):
+        info.is_android_iso = True
     elif entry_path in ("efi/boot/bootx64.efi", "efi/boot/bootaa64.efi", "efi/boot/bootia32.efi"):
         info.has_uefi_boot = True
 

@@ -79,7 +79,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rufusx.app.data.RescueCatalog
+import com.rufusx.app.usb.AndroidFlashMode
 import com.rufusx.app.usb.IsoInspector
+import com.rufusx.app.usb.WindowsExperienceConfig
+import androidx.compose.material3.FilterChip
 import java.util.Locale
 
 private enum class DestructiveConfirm { NONE, FLASH, FORMAT, WIPE }
@@ -93,6 +96,8 @@ fun RufusXScreen(
     onRequestUsbPermission: () -> Unit,
     onSelectUsb: (Int) -> Unit,
     onPickIso: () -> Unit,
+    onSelectFlashMode: (AndroidFlashMode) -> Unit,
+    onUpdateWue: ((WindowsExperienceConfig) -> WindowsExperienceConfig) -> Unit,
     onToggleVerify: (Boolean) -> Unit,
     onComputeChecksum: () -> Unit,
     onStartFlash: () -> Unit,
@@ -174,6 +179,8 @@ fun RufusXScreen(
                 onRequestUsbPermission = onRequestUsbPermission,
                 onSelectUsb = onSelectUsb,
                 onPickIso = onPickIso,
+                onSelectFlashMode = onSelectFlashMode,
+                onUpdateWue = onUpdateWue,
                 onToggleVerify = onToggleVerify,
                 onComputeChecksum = onComputeChecksum,
                 onRequestFlash = { confirmAction = DestructiveConfirm.FLASH },
@@ -290,6 +297,8 @@ private fun FlashIsoTab(
     onRequestUsbPermission: () -> Unit,
     onSelectUsb: (Int) -> Unit,
     onPickIso: () -> Unit,
+    onSelectFlashMode: (AndroidFlashMode) -> Unit,
+    onUpdateWue: ((WindowsExperienceConfig) -> WindowsExperienceConfig) -> Unit,
     onToggleVerify: (Boolean) -> Unit,
     onComputeChecksum: () -> Unit,
     onRequestFlash: () -> Unit,
@@ -382,7 +391,10 @@ private fun FlashIsoTab(
                 ) {
                     AssistChip(onClick = {}, label = { Text(IsoInspector.formatBytes(img.sizeBytes)) })
                     if (img.isGzip) AssistChip(onClick = {}, label = { Text("GZIP Streaming") })
+                    if (img.isWindowsIso) AssistChip(onClick = {}, label = { Text("Windows ISO") })
+                    if (img.isAndroidIso) AssistChip(onClick = {}, label = { Text("Android-x86 / PC") })
                     if (img.isHybridMbr || img.isGpt) AssistChip(onClick = {}, label = { Text("Hybrid Bootable") })
+                    if (img.isUdf) AssistChip(onClick = {}, label = { Text("UDF") })
                     if (img.isIso9660) AssistChip(onClick = {}, label = { Text("ISO-9660") })
                     if (img.volumeLabel.isNotBlank()) AssistChip(onClick = {}, label = { Text(img.volumeLabel) })
                 }
@@ -444,22 +456,63 @@ private fun FlashIsoTab(
             }
         }
 
-        // Thẻ 3: Tùy chọn & Tiến độ ghi
-        SectionCard(title = "3. Ghi đĩa & Xác minh an toàn") {
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+        // Thẻ 3: Chế độ ghi & Tiến độ
+        SectionCard(title = "3. Chế độ ghi & Xác minh an toàn") {
+            Text("Chế độ ghi USB:", style = MaterialTheme.typography.labelLarge)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("Xác minh SHA-256 sau khi ghi", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Đọc ngược lại dữ liệu từ USB để chắc chắn không lỗi bit khi cắm vào PC hỏng.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                FilterChip(
+                    selected = state.flashMode == AndroidFlashMode.DD_RAW,
+                    onClick = { if (!state.isBusy) onSelectFlashMode(AndroidFlashMode.DD_RAW) },
+                    label = { Text("DD / Raw (Linux, Android-x86, Ventoy)") }
+                )
+                FilterChip(
+                    selected = state.flashMode == AndroidFlashMode.WINDOWS_UEFI_EXFAT,
+                    onClick = { if (!state.isBusy) onSelectFlashMode(AndroidFlashMode.WINDOWS_UEFI_EXFAT) },
+                    label = { Text("Windows UEFI:NTFS (Win 7/10/11 > 4 GB)") }
+                )
+            }
+
+            if (state.flashMode == AndroidFlashMode.WINDOWS_UEFI_EXFAT) {
+                val wue = state.windowsExperience
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Tạo autounattend.xml (Rufus 4.16)", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Tự bỏ qua TPM 2.0, Secure Boot, 4 GB RAM, Microsoft Account và bật menu chuột phải cổ điển Win 11.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = wue.enabled,
+                        onCheckedChange = { onUpdateWue { c -> c.copy(enabled = it) } },
+                        enabled = !state.isBusy
                     )
                 }
-                Switch(checked = state.verifyAfterWrite, onCheckedChange = onToggleVerify, enabled = !state.isBusy)
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Xác minh SHA-256 sau khi ghi", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Đọc ngược lại dữ liệu từ USB để chắc chắn không lỗi bit khi cắm vào PC hỏng.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = state.verifyAfterWrite, onCheckedChange = onToggleVerify, enabled = !state.isBusy)
+                }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))

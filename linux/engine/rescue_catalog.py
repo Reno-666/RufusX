@@ -81,12 +81,21 @@ RESCUE_CATALOG: list[RescueIsoItem] = [
         download_url="https://www.memtest.org/",
     ),
     RescueIsoItem(
+        id="blissos",
+        name="Bliss OS (Android cho PC x86_64)",
+        category="Hệ điều hành Android PC",
+        size_hint="~2.4 GB",
+        recommended_mode="DD / Raw Hybrid",
+        summary="Chạy Android đầy đủ trên PC/Laptop x86_64, hỗ trợ cả UEFI lẫn BIOS từ USB.",
+        download_url="https://blissos.org/#download",
+    ),
+    RescueIsoItem(
         id="win11",
         name="Windows 11 ISO (Chính chủ Microsoft)",
         category="Hệ điều hành Windows",
         size_hint="~5.4 GB",
-        recommended_mode="ISO File-Copy (UEFI)",
-        summary="Tải ISO Windows 11 gốc từ Microsoft. Trên Linux hỗ trợ tự tạo autounattend.xml bỏ qua TPM/MSA.",
+        recommended_mode="Windows UEFI:NTFS (Chuẩn Rufus)",
+        summary="Tải ISO Windows 11 gốc từ Microsoft. RufusX tự tạo 2 phân vùng exFAT/NTFS + UEFI:NTFS boot được 100% và tạo autounattend.xml bỏ qua TPM/MSA.",
         download_url="https://www.microsoft.com/software-download/windows11",
     ),
 ]

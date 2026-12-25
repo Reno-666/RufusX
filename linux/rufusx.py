@@ -22,6 +22,18 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(ROOT_DIR)
 HELPER_PATH = os.path.join(ROOT_DIR, "engine", "flash_helper.py")
 CSS_PATH = os.path.join(ROOT_DIR, "ui", "style.css")
+UEFI_NTFS_PATH = next(
+    (
+        p
+        for p in (
+            os.path.join(ROOT_DIR, "assets", "uefi-ntfs.img"),
+            os.path.join(REPO_ROOT, "assets", "uefi-ntfs.img"),
+            "/usr/share/rufusx/assets/uefi-ntfs.img",
+        )
+        if os.path.isfile(p)
+    ),
+    "",
+)
 ICON_PATH = next(
     (
         p
@@ -190,8 +202,8 @@ class RufusXWindow(Adw.ApplicationWindow):
         grp_opts = Adw.PreferencesGroup(title="3. Chế độ ghi & Cấu hình khởi động")
         self.mode_model = Gtk.StringList.new(
             [
-                "Chế độ DD / Raw (Khuyên dùng cho Linux ISO, Rescue, Ventoy, .img)",
-                "Chế độ ISO File-Copy UEFI (Khuyên dùng cho Windows 10/11 ISO)",
+                "Chế độ DD / Raw (Linux ISO, Android-x86/BlissOS, Rescue, Ventoy, .img)",
+                "Chế độ Windows / ISO UEFI:NTFS chuẩn Rufus (Boot được Windows 7/10/11)",
             ]
         )
         self.row_mode = Adw.ComboRow(title="Chế độ ghi", model=self.mode_model)
@@ -202,7 +214,13 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.row_scheme = Adw.ComboRow(title="Sơ đồ phân vùng", model=self.scheme_model)
         grp_opts.add(self.row_scheme)
 
-        self.fs_model = Gtk.StringList.new(["FAT32 (Chuẩn UEFI tối đa 4 GB/tệp)", "exFAT (Hỗ trợ tệp > 4 GB)", "NTFS (Hỗ trợ Windows install.wim > 4 GB)"])
+        self.fs_model = Gtk.StringList.new(
+            [
+                "exFAT + UEFI:NTFS (Khuyên dùng Windows ISO > 4 GB, không cần ntfs-3g)",
+                "NTFS + UEFI:NTFS (Chuẩn Rufus Windows, cần cài ntfs-3g)",
+                "FAT32 (UEFI gốc / Secure Boot, giới hạn 4 GB/tệp trừ khi có wimsplit)",
+            ]
+        )
         self.row_fs = Adw.ComboRow(title="Hệ thống tệp", model=self.fs_model)
         grp_opts.add(self.row_fs)
 
@@ -460,10 +478,14 @@ class RufusXWindow(Adw.ApplicationWindow):
             badges.append((f"Nén {info.compression.upper()} (Streaming)", "rufusx-badge-amber"))
         if info.is_windows_iso:
             badges.append(("Windows Installer ISO", "rufusx-badge-green"))
+        if info.is_android_iso:
+            badges.append(("Android-x86 / PC ISO", "rufusx-badge-green"))
         if info.is_hybrid_mbr or info.is_gpt:
             badges.append(("Hybrid Bootable", "rufusx-badge-green"))
         elif info.has_uefi_boot:
             badges.append(("UEFI Bootable", "rufusx-badge-green"))
+        elif info.is_udf:
+            badges.append(("UDF ISO", "rufusx-badge-blue"))
         elif info.is_iso9660:
             badges.append(("ISO-9660", "rufusx-badge-blue"))
 
@@ -480,11 +502,20 @@ class RufusXWindow(Adw.ApplicationWindow):
         else:
             self.iso_warning_box.set_visible(False)
 
-        # Tự chọn chế độ khuyến nghị
+        # Tự chọn chế độ khuyến nghị & hệ thống tệp khả dụng tốt nhất
         if info.recommended_mode == "iso_uefi":
             self.row_mode.set_selected(1)
-            if info.has_large_wim:
-                self.row_fs.set_selected(1)  # exFAT an toàn cho tệp > 4GB
+            if info.has_large_wim or info.is_windows_iso:
+                has_ntfs = bool(shutil.which("mkfs.ntfs") or shutil.which("mkntfs"))
+                has_exfat = bool(shutil.which("mkfs.exfat"))
+                if has_exfat:
+                    self.row_fs.set_selected(0)  # exFAT + UEFI:NTFS
+                elif has_ntfs:
+                    self.row_fs.set_selected(1)  # NTFS + UEFI:NTFS
+                else:
+                    self.row_fs.set_selected(2)  # FAT32
+            else:
+                self.row_fs.set_selected(2)
         else:
             self.row_mode.set_selected(0)
 
@@ -539,7 +570,7 @@ class RufusXWindow(Adw.ApplicationWindow):
                 cmd.append("--verify")
         else:
             scheme = "gpt" if self.row_scheme.get_selected() == 0 else "mbr"
-            fs = ("fat32", "exfat", "ntfs")[self.row_fs.get_selected()]
+            fs = ("exfat", "ntfs", "fat32")[self.row_fs.get_selected()]
             label = self.row_label.get_text().strip() or "RUFUSX_BOOT"
             cmd = [
                 "flash-iso",
@@ -554,6 +585,8 @@ class RufusXWindow(Adw.ApplicationWindow):
                 "--label",
                 label,
             ]
+            if UEFI_NTFS_PATH:
+                cmd.extend(["--uefi-ntfs-img", UEFI_NTFS_PATH])
             if self.row_wue_enable.get_active():
                 cmd.append("--enable-wue")
                 if self.row_wue_req.get_active():
@@ -607,6 +640,32 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.stack.set_visible_child_name("flash")
         self._run_privileged_helper(["badblocks", "--device", dev.path])
 
+    def _prepare_root_accessible_helper(self, helper_args: list[str]) -> tuple[str, list[str]]:
+        """Khi chạy từ AppImage (FUSE mount), root không đọc được /tmp/.mount_*: sao chép tạm helper + uefi-ntfs.img."""
+        if not ROOT_DIR.startswith("/tmp/.mount_") and not os.environ.get("APPDIR"):
+            return HELPER_PATH, helper_args
+        stage_dir = f"/tmp/rufusx-helper-{os.getuid()}"
+        os.makedirs(stage_dir, mode=0o755, exist_ok=True)
+        shutil.copytree(os.path.join(ROOT_DIR, "engine"), os.path.join(stage_dir, "engine"), dirs_exist_ok=True)
+        staged_uefi = ""
+        if UEFI_NTFS_PATH and os.path.isfile(UEFI_NTFS_PATH):
+            os.makedirs(os.path.join(stage_dir, "assets"), mode=0o755, exist_ok=True)
+            staged_uefi = os.path.join(stage_dir, "assets", "uefi-ntfs.img")
+            shutil.copy2(UEFI_NTFS_PATH, staged_uefi)
+            os.chmod(staged_uefi, 0o644)
+        for root, dirs, files in os.walk(stage_dir):
+            os.chmod(root, 0o755)
+            for d in dirs:
+                os.chmod(os.path.join(root, d), 0o755)
+            for f in files:
+                os.chmod(os.path.join(root, f), 0o755 if f.endswith(".py") else 0o644)
+        patched_args = list(helper_args)
+        if staged_uefi and "--uefi-ntfs-img" in patched_args:
+            idx = patched_args.index("--uefi-ntfs-img")
+            if idx + 1 < len(patched_args):
+                patched_args[idx + 1] = staged_uefi
+        return os.path.join(stage_dir, "engine", "flash_helper.py"), patched_args
+
     def _run_privileged_helper(self, helper_args: list[str]) -> None:
         self.is_busy = True
         self._update_action_state()
@@ -614,10 +673,11 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.progress_bar.set_text("Đang yêu cầu quyền quản trị...")
         self.lbl_stage.set_label("Vui lòng xác thực mật khẩu hệ thống (pkexec)...")
 
+        helper_script, resolved_args = self._prepare_root_accessible_helper(helper_args)
         if os.geteuid() == 0:
-            full_cmd = [sys.executable, HELPER_PATH, *helper_args]
+            full_cmd = [sys.executable, helper_script, *resolved_args]
         elif shutil.which("pkexec"):
-            full_cmd = ["pkexec", sys.executable, HELPER_PATH, *helper_args]
+            full_cmd = ["pkexec", sys.executable, helper_script, *resolved_args]
         else:
             self._finish_task(False, "Không tìm thấy 'pkexec'. Hãy chạy RufusX bằng quyền root hoặc cài polkit.")
             return

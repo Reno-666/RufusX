@@ -1,8 +1,14 @@
 package com.rufusx.app
 
+import com.rufusx.app.usb.BlockWriter
+import com.rufusx.app.usb.ByteArraySource
 import com.rufusx.app.usb.Fat32Formatter
 import com.rufusx.app.usb.IsoInspector
 import com.rufusx.app.usb.ScsiProtocol
+import com.rufusx.app.usb.UdfIsoReader
+import com.rufusx.app.usb.WindowsExFatFlasher
+import com.rufusx.app.usb.WindowsExperienceConfig
+import com.rufusx.app.usb.WindowsUnattendGenerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -118,5 +124,101 @@ class UsbEngineTest {
         assertEquals(0x0FFFFFF8, fbb.getInt(0))
         assertEquals(0x0FFFFFFF, fbb.getInt(4))
         assertEquals(0x0FFFFFFF, fbb.getInt(8))
+    }
+
+    @Test
+    fun windowsUdfReaderAndExFatUefiNtfsFlasherWorkEndToEnd() {
+        // Dựng ảnh UDF 1.02 giả lập chứa efi/boot/bootx64.efi & sources/install.wim trong RAM
+        val sector = 2048
+        val isoBytes = ByteArray(280 * sector)
+        val bb = ByteBuffer.wrap(isoBytes).order(ByteOrder.LITTLE_ENDIAN)
+        // AVDP tại sector 256 -> trỏ MVDS ở sector 257 (dài 4 sector)
+        bb.putShort(256 * sector, 2)
+        bb.putInt(256 * sector + 16, 4 * sector)
+        bb.putInt(256 * sector + 20, 257)
+        // Partition Descriptor (Tag 5) tại sector 257 -> partitionStart = 262
+        bb.putShort(257 * sector, 5)
+        bb.putInt(257 * sector + 188, 262)
+        // Logical Volume Descriptor (Tag 6) tại sector 258 -> blockSize = 2048, FSD = block 0 của partition
+        bb.putShort(258 * sector, 6)
+        bb.putInt(258 * sector + 212, sector)
+        bb.putInt(258 * sector + 252, 0)
+        // Terminating Descriptor (Tag 8) tại sector 259
+        bb.putShort(259 * sector, 8)
+        // File Set Descriptor (Tag 256) tại partition block 0 (sector 262) -> root ICB = block 1
+        bb.putShort(262 * sector, 256)
+        bb.putInt(262 * sector + 404, 1)
+
+        // Root Dir File Entry (Tag 261) tại partition block 1 (sector 263), inline FID (adType=3)
+        val rootFe = 263 * sector
+        val fidName = byteArrayOf(8) + "bootmgr.efi".toByteArray(Charsets.US_ASCII)
+        val fidLen = ((38 + fidName.size + 3) / 4) * 4
+        bb.putShort(rootFe, 261)
+        isoBytes[rootFe + 27] = 4 // Directory
+        bb.putShort(rootFe + 34, 3) // In-ICB data
+        bb.putLong(rootFe + 56, fidLen.toLong())
+        bb.putInt(rootFe + 172, fidLen)
+        // FID tại rootFe + 176 trỏ đến file ICB = block 2
+        val fidOff = rootFe + 176
+        bb.putShort(fidOff, 257)
+        isoBytes[fidOff + 18] = 0 // Regular file
+        isoBytes[fidOff + 19] = fidName.size.toByte()
+        bb.putInt(fidOff + 24, 2)
+        fidName.copyInto(isoBytes, fidOff + 38)
+
+        // File Entry (Tag 261) của bootmgr.efi tại partition block 2 (sector 264) -> ShortAD block 3
+        val payload = "MZ_FAKE_WINDOWS_BOOTMGR_EFI_PAYLOAD".toByteArray(Charsets.US_ASCII)
+        val fileFe = 264 * sector
+        bb.putShort(fileFe, 261)
+        isoBytes[fileFe + 27] = 5 // Regular file
+        bb.putShort(fileFe + 34, 0) // Short AD
+        bb.putLong(fileFe + 56, payload.size.toLong())
+        bb.putInt(fileFe + 172, 8)
+        bb.putInt(fileFe + 176, payload.size)
+        bb.putInt(fileFe + 180, 3) // Data tại partition block 3 (sector 265)
+        payload.copyInto(isoBytes, 265 * sector)
+
+        val entries = UdfIsoReader.listEntries(ByteArraySource(isoBytes))
+        assertEquals(1, entries.size)
+        assertEquals("bootmgr.efi", entries[0].path)
+        assertEquals(payload.size.toLong(), entries[0].size)
+
+        // Kiểm tra bộ ghi exFAT + UEFI:NTFS trên ổ USB ảo 16 MB trong RAM
+        val fakeBlocks = 32_768L // 16 MB
+        val fakeDisk = ByteArray((fakeBlocks * 512).toInt())
+        val writer = object : BlockWriter {
+            override val totalBlocks: Long = fakeBlocks
+            override val blockSize: Int = 512
+            override fun writeBlocks(startLba: Long, data: ByteArray, length: Int) {
+                System.arraycopy(data, 0, fakeDisk, (startLba * 512).toInt(), length)
+            }
+            override fun syncCache() = Unit
+        }
+        val fakeUefi = ByteArray(1024 * 1024).also {
+            "RUFUS_UEFI_NTFS".toByteArray().copyInto(it, 0)
+        }
+        val written = WindowsExFatFlasher.flashWindowsIso(
+            source = ByteArraySource(isoBytes),
+            writer = writer,
+            uefiNtfsImg = fakeUefi,
+            volumeLabel = "WIN11_USB",
+            unattendConfig = WindowsExperienceConfig(),
+            onProgress = { _, _, _, _ -> },
+            isCancelled = { false }
+        )
+        assertTrue(written > payload.size)
+        // Xác minh MBR 2 phân vùng chuẩn Rufus: P1 = 0x07 (exFAT), P2 = 0xEF (UEFI:NTFS)
+        assertEquals(0x07.toByte(), fakeDisk[450])
+        assertEquals(0xEF.toByte(), fakeDisk[466])
+        assertEquals(0x55.toByte(), fakeDisk[510])
+        assertEquals(0xAA.toByte(), fakeDisk[511])
+        // Xác minh phân vùng 1 bắt đầu bằng chữ ký EXFAT
+        val p1Off = WindowsExFatFlasher.PARTITION1_START_LBA.toInt() * 512
+        assertEquals("EXFAT   ", String(fakeDisk, p1Off + 3, 8, Charsets.US_ASCII))
+        // Xác minh phân vùng 2 chứa đúng ảnh UEFI:NTFS
+        val layout = WindowsExFatFlasher.computeLayout(fakeBlocks)
+        assertEquals("RUFUS_UEFI_NTFS", String(fakeDisk, layout.uefiStartLba.toInt() * 512, 15, Charsets.US_ASCII))
+        // Xác minh XML autounattend chứa BypassTPMCheck
+        assertTrue(WindowsUnattendGenerator.buildXml(WindowsExperienceConfig()).contains("BypassTPMCheck"))
     }
 }

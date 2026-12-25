@@ -214,10 +214,154 @@ def cmd_flash_dd(args: argparse.Namespace) -> None:
     )
 
 
-def _first_partition_path(device_path: str) -> str:
+def _partition_path(device_path: str, number: int) -> str:
     if device_path[-1].isdigit():
-        return f"{device_path}p1"
-    return f"{device_path}1"
+        return f"{device_path}p{number}"
+    return f"{device_path}{number}"
+
+
+def _find_uefi_ntfs_image(explicit_path: str | None = None) -> str | None:
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates = [
+        explicit_path or "",
+        os.path.join(base, "assets", "uefi-ntfs.img"),
+        os.path.join(os.path.dirname(base), "assets", "uefi-ntfs.img"),
+        "/usr/share/rufusx/assets/uefi-ntfs.img",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path) and os.path.getsize(path) >= 512 * 1024:
+            return path
+    return None
+
+
+def _wait_for_path(path: str, retries: int = 20) -> None:
+    subprocess.run(["udevadm", "settle"], capture_output=True, check=False)
+    for _ in range(retries):
+        if os.path.exists(path):
+            return
+        time.sleep(0.2)
+    raise RuntimeError(f"Không thấy phân vùng mới {path} sau khi phân vùng.")
+
+
+def _repartition_dual_uefi_ntfs(device_path: str, scheme: str, fs: str) -> tuple[str, str]:
+    """Tạo cấu trúc 2 phân vùng chuẩn Rufus: P1 dữ liệu (exFAT/NTFS) + P2 UEFI:NTFS (1 MiB cuối ổ)."""
+    if not shutil.which("parted"):
+        raise RuntimeError("Thiếu công cụ 'parted' để tạo phân vùng.")
+    disk_bytes = _blockdev_size(device_path)
+    disk_mib = disk_bytes // (1024 * 1024)
+    if disk_mib < 64:
+        raise RuntimeError("USB quá nhỏ (< 64 MiB) cho chế độ Windows UEFI:NTFS.")
+
+    # Chừa 1 MiB cuối cho backup GPT header; phân vùng UEFI:NTFS chiếm đúng 1 MiB ngay trước đó
+    p1_end = disk_mib - 2
+    p2_end = disk_mib - 1
+
+    if shutil.which("wipefs"):
+        run_cmd(["wipefs", "-a", device_path], check=False)
+
+    label_type = "gpt" if scheme == "gpt" else "msdos"
+    run_cmd(["parted", "-s", device_path, "mklabel", label_type])
+    if scheme == "gpt":
+        run_cmd(["parted", "-s", device_path, "mkpart", "MainData", "ntfs", "1MiB", f"{p1_end}MiB"])
+        run_cmd(["parted", "-s", device_path, "mkpart", "UEFI_NTFS", "fat16", f"{p1_end}MiB", f"{p2_end}MiB"])
+        run_cmd(["parted", "-s", device_path, "set", "1", "msftdata", "on"], check=False)
+        run_cmd(["parted", "-s", device_path, "set", "2", "esp", "on"], check=False)
+    else:
+        run_cmd(["parted", "-s", device_path, "mkpart", "primary", "ntfs", "1MiB", f"{p1_end}MiB"])
+        run_cmd(["parted", "-s", device_path, "mkpart", "primary", "fat16", f"{p1_end}MiB", f"{p2_end}MiB"])
+        run_cmd(["parted", "-s", device_path, "set", "1", "boot", "on"], check=False)
+        # Đặt partition type = 0xEF (EFI System) cho phân vùng 2 trên MBR để mọi firmware UEFI đều nhận
+        if shutil.which("sfdisk"):
+            run_cmd(["sfdisk", "--part-type", device_path, "2", "ef"], check=False)
+
+    p1 = _partition_path(device_path, 1)
+    p2 = _partition_path(device_path, 2)
+    _wait_for_path(p1)
+    _wait_for_path(p2)
+    return p1, p2
+
+
+def _ensure_efi_bootloader(mount_dir: str) -> None:
+    """Đảm bảo phân vùng Windows có /efi/boot/bootx64.efi (tự trích từ boot.wim/efisys.bin nếu ISO thiếu)."""
+    for root, _dirs, files in os.walk(mount_dir):
+        rel = os.path.relpath(root, mount_dir).replace("\\", "/").lower()
+        if rel == "efi/boot" and any(f.lower() == "bootx64.efi" for f in files):
+            emit("log", message="Đã xác nhận sẵn có EFI/Boot/bootx64.efi trong ISO.")
+            return
+
+    # Tìm sources/boot.wim (không phân biệt chữ hoa/thường)
+    boot_wim = ""
+    efisys_bin = ""
+    for root, _dirs, files in os.walk(mount_dir):
+        rel = os.path.relpath(root, mount_dir).replace("\\", "/").lower()
+        for f in files:
+            fl = f.lower()
+            if rel == "sources" and fl == "boot.wim":
+                boot_wim = os.path.join(root, f)
+            elif rel == "efi/microsoft/boot" and fl in ("efisys.bin", "efisys_noprompt.bin"):
+                efisys_bin = os.path.join(root, f)
+
+    dst_dir = os.path.join(mount_dir, "efi", "boot")
+    os.makedirs(dst_dir, exist_ok=True)
+    dst_efi = os.path.join(dst_dir, "bootx64.efi")
+
+    if boot_wim and shutil.which("7z"):
+        tmp_dir = tempfile.mkdtemp(prefix="rufusx_efi_")
+        try:
+            proc = subprocess.run(
+                ["7z", "e", "-y", f"-o{tmp_dir}", boot_wim, "1/Windows/Boot/EFI/bootmgfw.efi", "Windows/Boot/EFI/bootmgfw.efi"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            extracted = os.path.join(tmp_dir, "bootmgfw.efi")
+            if os.path.isfile(extracted):
+                shutil.copy2(extracted, dst_efi)
+                emit("log", message="Đã tự động trích bootmgfw.efi từ boot.wim -> efi/boot/bootx64.efi (chuẩn Rufus).")
+                return
+            emit("log", message=f"Không tìm thấy bootmgfw.efi trong boot.wim ({proc.returncode}), thử efisys.bin...")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    if efisys_bin and shutil.which("7z"):
+        tmp_dir = tempfile.mkdtemp(prefix="rufusx_efisys_")
+        try:
+            subprocess.run(["7z", "e", "-y", f"-o{tmp_dir}", efisys_bin, "efi/boot/bootx64.efi"], capture_output=True, check=False)
+            extracted = os.path.join(tmp_dir, "bootx64.efi")
+            if os.path.isfile(extracted):
+                shutil.copy2(extracted, dst_efi)
+                emit("log", message="Đã trích efi/boot/bootx64.efi từ efisys.bin.")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _install_legacy_bios_grub(device_path: str, mount_dir: str) -> None:
+    """Cài thêm GRUB i386-pc chainload /bootmgr nếu máy có sẵn grub-install để boot cả BIOS cũ."""
+    grub_install = shutil.which("grub-install") or shutil.which("grub2-install")
+    if not grub_install or not os.path.isdir("/usr/lib/grub/i386-pc"):
+        emit("log", message="Bỏ qua Legacy BIOS GRUB (máy chưa cài grub-pc); USB vẫn boot chuẩn UEFI nhờ UEFI:NTFS.")
+        return
+    emit("stage", stage="bios", message="Đang cài thêm bộ nạp khởi động Legacy BIOS (GRUB -> bootmgr)...")
+    run_cmd([grub_install, "--target=i386-pc", f"--boot-directory={mount_dir}/boot", "--recheck", "--force", device_path], check=False)
+    grub_dir = os.path.join(mount_dir, "boot", "grub")
+    os.makedirs(grub_dir, exist_ok=True)
+    with open(os.path.join(grub_dir, "grub.cfg"), "w", encoding="utf-8") as fh:
+        fh.write(
+            'set timeout=3\n'
+            'menuentry "Khởi động bộ cài Windows (Legacy BIOS)" {\n'
+            '  insmod part_msdos\n'
+            '  insmod ntfs\n'
+            '  insmod exfat\n'
+            '  insmod fat\n'
+            '  insmod ntldr\n'
+            '  search --no-floppy --file --set=root /bootmgr\n'
+            '  ntldr /bootmgr\n'
+            '}\n'
+        )
+
+
+def _first_partition_path(device_path: str) -> str:
+    return _partition_path(device_path, 1)
 
 
 def _sanitize_label(label: str, fs: str) -> str:
@@ -272,17 +416,41 @@ def _repartition_single(device_path: str, scheme: str, fs: str) -> str:
 
 
 def cmd_flash_iso(args: argparse.Namespace) -> None:
-    """Chế độ ISO File-Copy (UEFI): Tạo GPT/MBR + Format + Xả ISO bằng 7z + autounattend.xml."""
+    """Chế độ ISO File-Copy chuẩn Rufus: Dual-Partition UEFI:NTFS (cho exFAT/NTFS) hoặc FAT32 + autounattend.xml."""
     if not shutil.which("7z"):
         raise RuntimeError("Thiếu công cụ '7z' (7zip) để trích xuất tệp ISO.")
     ensure_safe_target(args.device, False)
     unmount_all_partitions(args.device)
 
-    emit("stage", stage="partition", message=f"Đang tạo bảng phân vùng {args.scheme.upper()} trên {args.device}...")
-    part_path = _repartition_single(args.device, args.scheme, args.fs)
+    use_uefi_ntfs = args.fs in ("exfat", "ntfs")
+    uefi_img = _find_uefi_ntfs_image(getattr(args, "uefi_ntfs_img", None)) if use_uefi_ntfs else None
+    if use_uefi_ntfs and not uefi_img:
+        raise RuntimeError(
+            "Không tìm thấy tệp uefi-ntfs.img để tạo phân vùng khởi động UEFI cho exFAT/NTFS."
+        )
+
+    if use_uefi_ntfs:
+        emit(
+            "stage",
+            stage="partition",
+            message=f"Đang tạo 2 phân vùng chuẩn Rufus ({args.scheme.upper()}: {args.fs.upper()} + UEFI:NTFS 1 MiB)...",
+        )
+        part_path, uefi_part = _repartition_dual_uefi_ntfs(args.device, args.scheme, args.fs)
+    else:
+        emit("stage", stage="partition", message=f"Đang tạo bảng phân vùng {args.scheme.upper()} trên {args.device}...")
+        part_path = _repartition_single(args.device, args.scheme, args.fs)
+        uefi_part = ""
 
     emit("stage", stage="format", message=f"Đang định dạng {args.fs.upper()} ({args.label})...")
     _format_partition(part_path, args.fs, args.label)
+
+    if uefi_part and uefi_img:
+        emit("stage", stage="uefi_ntfs", message="Đang ghi trình khởi động UEFI:NTFS (Rufus) vào phân vùng EFI...")
+        with open(uefi_img, "rb") as src, open(uefi_part, "r+b", buffering=0) as dst:
+            dst.write(src.read())
+            dst.flush()
+            os.fsync(dst.fileno())
+        emit("log", message=f"Đã ghi xong uefi-ntfs.img vào {uefi_part} (hỗ trợ boot UEFI trên cả exFAT & NTFS).")
 
     mount_dir = tempfile.mkdtemp(prefix="rufusx_mnt_")
     try:
@@ -305,8 +473,8 @@ def cmd_flash_iso(args: argparse.Namespace) -> None:
 
         if wim_split_needed and not shutil.which("wimsplit"):
             raise RuntimeError(
-                "Tệp sources/install.wim trong ISO lớn hơn 4 GB (vượt giới hạn FAT32) và máy chưa cài 'wimsplit' (wimlib). "
-                "Hãy chọn định dạng exFAT hoặc NTFS rồi thử lại."
+                "Tệp sources/install.wim trong ISO lớn hơn 4 GB (vượt giới hạn FAT32) và máy chưa cài 'wimsplit'. "
+                "Hãy chọn exFAT hoặc NTFS (RufusX tự động tạo phân vùng UEFI:NTFS boot được 100%)."
             )
 
         extract_cmd = ["7z", "x", "-y", f"-o{mount_dir}", args.image]
@@ -343,6 +511,9 @@ def cmd_flash_iso(args: argparse.Namespace) -> None:
             finally:
                 shutil.rmtree(tmp_wim_dir, ignore_errors=True)
 
+        # Tự đảm bảo có efi/boot/bootx64.efi để mọi PC UEFI khởi động thẳng bộ cài Windows
+        _ensure_efi_bootloader(mount_dir)
+
         # Ghi autounattend.xml nếu bật Windows User Experience (Rufus 4.16)
         wue = WindowsExperienceOptions(
             bypass_requirements=args.wue_bypass_req,
@@ -357,9 +528,14 @@ def cmd_flash_iso(args: argparse.Namespace) -> None:
                 xml_fh.write(build_autounattend_xml(wue))
             emit("log", message="Đã tạo autounattend.xml (Windows User Experience) trên USB.")
 
+        # Cài thêm GRUB Legacy BIOS nếu chọn MBR và hệ thống có grub-pc
+        if args.scheme == "mbr":
+            _install_legacy_bios_grub(args.device, mount_dir)
+
         emit("stage", stage="sync", message="Đang đồng bộ dữ liệu xuống USB...")
         subprocess.run(["sync"], check=False)
-        emit("done", message=f"Đã tạo USB khởi động chế độ ISO ({args.scheme.upper()}/{args.fs.upper()}) trên {args.device}.")
+        extra = " + UEFI:NTFS (Rufus)" if use_uefi_ntfs else ""
+        emit("done", message=f"Đã tạo USB khởi động ({args.scheme.upper()}/{args.fs.upper()}{extra}) trên {args.device}.")
     finally:
         subprocess.run(["umount", mount_dir], capture_output=True, check=False)
         shutil.rmtree(mount_dir, ignore_errors=True)
@@ -455,6 +631,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_iso.add_argument("--scheme", choices=("gpt", "mbr"), default="gpt")
     p_iso.add_argument("--fs", choices=("fat32", "exfat", "ntfs"), default="fat32")
     p_iso.add_argument("--label", default="RUFUSX")
+    p_iso.add_argument("--uefi-ntfs-img", default="")
     p_iso.add_argument("--enable-wue", action="store_true")
     p_iso.add_argument("--wue-bypass-req", action="store_true")
     p_iso.add_argument("--wue-bypass-msa", action="store_true")

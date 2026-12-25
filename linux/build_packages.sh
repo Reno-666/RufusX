@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Đóng gói bản phát hành RufusX Linux: Portable (.tar.gz), Debian/Ubuntu (.deb), và Arch/EndeavourOS (.pkg.tar.zst)
+# Đóng gói bản phát hành RufusX Linux: AppImage (.AppImage), Portable (.tar.gz), Debian/Ubuntu (.deb), Arch/EndeavourOS (.pkg.tar.zst)
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-1.1.0}"
+APPIMAGETOOL="${2:-${APPIMAGETOOL:-}}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${REPO_ROOT}/dist/linux"
@@ -20,6 +21,9 @@ stage_app_tree() {
   cp "${SCRIPT_DIR}/packaging/io.github.rufusx.RufusX.desktop" "${dest}/packaging/"
   cp "${SCRIPT_DIR}/packaging/io.github.rufusx.RufusX.policy" "${dest}/packaging/"
   cp "${REPO_ROOT}/assets/icons/"* "${dest}/assets/icons/"
+  if [ -f "${REPO_ROOT}/assets/uefi-ntfs.img" ]; then
+    cp "${REPO_ROOT}/assets/uefi-ntfs.img" "${dest}/assets/uefi-ntfs.img"
+  fi
   chmod 755 "${dest}/rufusx.py" "${dest}/engine/flash_helper.py"
 }
 
@@ -36,7 +40,54 @@ chmod 755 "${PORTABLE_DIR}/rufusx-run.sh" "${PORTABLE_DIR}/install.sh"
 tar -C "${WORK_DIR}" -czf "${OUT_DIR}/RufusX-v${VERSION}-linux-portable.tar.gz" "RufusX-v${VERSION}-linux-portable"
 echo "[OK] Tạo gói Portable: ${OUT_DIR}/RufusX-v${VERSION}-linux-portable.tar.gz"
 
-# 2. Gói Debian / Ubuntu / Linux Mint (.deb) — không phụ thuộc dpkg-deb (dùng tar + ar chuẩn)
+# 2. Gói AppImage (.AppImage) — chạy trực tiếp không cần cài đặt trên mọi distro Linux x86_64
+if [ -z "${APPIMAGETOOL}" ]; then
+  if command -v appimagetool >/dev/null 2>&1; then
+    APPIMAGETOOL="$(command -v appimagetool)"
+  fi
+fi
+
+if [ -n "${APPIMAGETOOL}" ] && [ -x "${APPIMAGETOOL}" ]; then
+  APPDIR="${WORK_DIR}/RufusX.AppDir"
+  mkdir -p "${APPDIR}/usr/share/rufusx" "${APPDIR}/usr/share/icons/hicolor/scalable/apps"
+  stage_app_tree "${APPDIR}/usr/share/rufusx"
+  cp "${REPO_ROOT}/assets/icons/rufusx.svg" "${APPDIR}/rufusx.svg"
+  cp "${REPO_ROOT}/assets/icons/rufusx-256.png" "${APPDIR}/.DirIcon"
+  cp "${REPO_ROOT}/assets/icons/rufusx.svg" "${APPDIR}/usr/share/icons/hicolor/scalable/apps/rufusx.svg"
+  cp "${SCRIPT_DIR}/packaging/io.github.rufusx.RufusX.desktop" "${APPDIR}/io.github.rufusx.RufusX.desktop"
+
+  cat > "${APPDIR}/AppRun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "${0}")")"
+export APPDIR="${HERE}"
+
+if ! python3 -c "import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1')" 2>/dev/null; then
+  MSG="RufusX cần Python3 + GTK4 + Libadwaita trên hệ thống.\n- Arch/EndeavourOS: sudo pacman -S python-gobject gtk4 libadwaita 7zip parted dosfstools exfatprogs\n- Ubuntu/Debian/Mint: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 p7zip-full parted dosfstools exfatprogs"
+  echo -e "${MSG}" >&2
+  if command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="RufusX — Thiếu thư viện GTK4" --text="${MSG}" || true
+  fi
+  exit 1
+fi
+
+exec python3 "${HERE}/usr/share/rufusx/rufusx.py" "$@"
+EOF
+  chmod 755 "${APPDIR}/AppRun"
+
+  APPIMAGE_OUT="${OUT_DIR}/RufusX-v${VERSION}-x86_64.AppImage"
+  RUNTIME_ARGS=()
+  if [ -n "${APPIMAGE_RUNTIME:-}" ] && [ -f "${APPIMAGE_RUNTIME}" ]; then
+    RUNTIME_ARGS+=(--runtime-file "${APPIMAGE_RUNTIME}")
+  fi
+  ARCH=x86_64 "${APPIMAGETOOL}" --appimage-extract-and-run --no-appstream "${RUNTIME_ARGS[@]}" "${APPDIR}" "${APPIMAGE_OUT}"
+  chmod 755 "${APPIMAGE_OUT}"
+  echo "[OK] Tạo gói AppImage: ${APPIMAGE_OUT}"
+else
+  echo "[BỎ QUA] Chưa tìm thấy appimagetool — truyền đường dẫn appimagetool làm tham số thứ 2 để xuất .AppImage."
+fi
+
+# 3. Gói Debian / Ubuntu / Linux Mint (.deb)
 if command -v ar >/dev/null 2>&1; then
   DEB_WORK="${WORK_DIR}/deb"
   DEB_DATA="${DEB_WORK}/data"
@@ -66,13 +117,13 @@ Section: utils
 Priority: optional
 Architecture: all
 Installed-Size: ${INSTALLED_KB}
-Depends: python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, polkitd | policykit-1, parted, dosfstools, p7zip-full
-Recommends: exfatprogs, ntfs-3g, udisks2, wimtools
+Depends: python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, polkitd | policykit-1, parted, dosfstools, exfatprogs, p7zip-full
+Recommends: ntfs-3g, udisks2, wimtools
 Maintainer: RufusX Project <https://github.com/Reno-666/RufusX>
-Description: Tạo USB khởi động & cứu hộ máy tính (viết lại từ Rufus cho Linux)
- RufusX hỗ trợ ghi ISO chế độ DD/Raw (có giải nén streaming), chế độ ISO UEFI
- cho Windows kèm autounattend.xml (Rufus 4.16), xác minh SHA-256, định dạng
- cứu USB lỗi phân vùng và quét Bad Blocks.
+Description: Tạo USB khởi động Windows, Linux & Android PC (chuẩn UEFI:NTFS Rufus)
+ RufusX hỗ trợ ghi Windows 7/8/10/11 ISO (Dual-Partition exFAT/NTFS + UEFI:NTFS
+ boot 100%, tự tạo autounattend.xml), Linux ISO, Android-x86/BlissOS, xác minh
+ SHA-256, định dạng cứu USB và quét Bad Blocks.
 EOF
   printf '2.0\n' > "${DEB_WORK}/debian-binary"
   tar -C "${DEB_CTRL}" --owner=0 --group=0 -czf "${DEB_WORK}/control.tar.gz" ./control
@@ -82,7 +133,7 @@ EOF
   echo "[OK] Tạo gói Debian/Ubuntu: ${OUT_DIR}/RufusX-v${VERSION}-linux-all.deb"
 fi
 
-# 3. Gói Arch Linux / EndeavourOS / Manjaro (.pkg.tar.zst) bằng makepkg nếu có
+# 4. Gói Arch Linux / EndeavourOS / Manjaro (.pkg.tar.zst)
 if command -v makepkg >/dev/null 2>&1; then
   ARCH_WORK="${WORK_DIR}/arch"
   mkdir -p "${ARCH_WORK}"
@@ -91,16 +142,16 @@ if command -v makepkg >/dev/null 2>&1; then
 pkgname=rufusx
 pkgver=${VERSION}
 pkgrel=1
-pkgdesc="Tạo USB khởi động và cứu hộ máy tính (viết lại từ Rufus cho Linux GTK4)"
+pkgdesc="Tạo USB khởi động Windows (UEFI:NTFS), Linux & Android PC viết lại từ Rufus"
 arch=('any')
 url="https://github.com/Reno-666/RufusX"
 license=('GPL-3.0-or-later')
-depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'polkit' 'parted' 'dosfstools' '7zip')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'polkit' 'parted' 'dosfstools' 'exfatprogs' '7zip')
 optdepends=(
-  'exfatprogs: hỗ trợ định dạng exFAT'
-  'ntfs-3g: hỗ trợ định dạng NTFS'
+  'ntfs-3g: hỗ trợ định dạng NTFS + UEFI:NTFS'
   'udisks2: hỗ trợ đẩy USB an toàn'
   'wimlib: tự chia sources/install.wim > 4GB trên FAT32'
+  'grub: cài thêm boot Legacy BIOS cho Windows MBR'
 )
 
 package() {
@@ -118,7 +169,6 @@ package() {
 }
 EOF
   (cd "${ARCH_WORK}" && PKGDEST="${OUT_DIR}" makepkg -f --nodeps --skipchecksums)
-  # Đổi tên rõ phiên bản để đồng bộ tên trên GitHub Release
   for f in "${OUT_DIR}"/rufusx-${VERSION}-1-any.pkg.tar.*; do
     if [ -f "$f" ]; then
       ext="${f##*.pkg.tar.}"

@@ -6,6 +6,6 @@ Comment=Tạo USB cài đặt Windows/Linux và cứu hộ máy tính bị hỏn
 Exec=rufusx
 Icon=rufusx
 Terminal=false
-Categories=System;Utility;
+Categories=System;
 Keywords=iso;usb;rufus;bootable;rescue;flash;
 StartupWMClass=io.github.rufusx.RufusX

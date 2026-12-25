@@ -12,8 +12,10 @@ mkdir -p "${INSTALL_DIR}" "${INSTALL_DIR}/assets/icons" "${BIN_DIR}" "${APP_DIR}
 cp -r "${SCRIPT_DIR}/"* "${INSTALL_DIR}/"
 if [ -d "${REPO_ROOT}/assets/icons" ]; then
   cp -r "${REPO_ROOT}/assets/icons/"* "${INSTALL_DIR}/assets/icons/"
+  [ -f "${REPO_ROOT}/assets/uefi-ntfs.img" ] && cp "${REPO_ROOT}/assets/uefi-ntfs.img" "${INSTALL_DIR}/assets/"
 elif [ -d "${SCRIPT_DIR}/assets/icons" ]; then
   cp -r "${SCRIPT_DIR}/assets/icons/"* "${INSTALL_DIR}/assets/icons/"
+  [ -f "${SCRIPT_DIR}/assets/uefi-ntfs.img" ] && cp "${SCRIPT_DIR}/assets/uefi-ntfs.img" "${INSTALL_DIR}/assets/"
 fi
 cp "${INSTALL_DIR}/assets/icons/rufusx.svg" "${ICON_DIR}/rufusx.svg"
 

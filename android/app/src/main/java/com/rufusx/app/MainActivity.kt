@@ -100,6 +100,8 @@ class MainActivity : ComponentActivity() {
                     onRequestUsbPermission = viewModel::requestPermissionForActiveUsb,
                     onSelectUsb = viewModel::selectUsb,
                     onPickIso = { pickIsoLauncher.launch(arrayOf("*/*")) },
+                    onSelectFlashMode = viewModel::setFlashMode,
+                    onUpdateWue = viewModel::updateWindowsExperience,
                     onToggleVerify = viewModel::toggleVerify,
                     onComputeChecksum = viewModel::computeImageChecksum,
                     onStartFlash = viewModel::startFlash,

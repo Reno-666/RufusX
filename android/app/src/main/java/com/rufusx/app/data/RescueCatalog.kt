@@ -76,12 +76,21 @@ object RescueCatalog {
             downloadUrl = "https://www.memtest.org/"
         ),
         RescueIsoItem(
+            id = "blissos",
+            name = "Bliss OS (Android PC x86_64)",
+            category = "Hệ điều hành Android PC",
+            sizeHint = "~2.4 GB",
+            androidReadyNote = "Ghi thẳng từ Android OTG",
+            summary = "Cài hoặc chạy trực tiếp Android x86_64 trên máy tính / laptop để cứu hộ hoặc biến PC cũ thành máy Android.",
+            downloadUrl = "https://blissos.org/#download"
+        ),
+        RescueIsoItem(
             id = "win11",
             name = "Windows 11 ISO (Microsoft)",
             category = "Hệ điều hành Windows",
             sizeHint = "~5.4 GB",
-            androidReadyNote = "Khuyên dùng kèm Ventoy hoặc RufusX Linux",
-            summary = "Tải ISO Windows 11 gốc từ Microsoft. Ghi Ventoy bằng Android hoặc dùng RufusX Linux để tạo USB chuẩn UEFI.",
+            androidReadyNote = "Ghi thẳng từ Android OTG (exFAT + UEFI:NTFS)",
+            summary = "Tải ISO Windows 11 gốc từ Microsoft. RufusX Android tự tạo USB 2 phân vùng chuẩn Rufus + autounattend.xml bỏ qua TPM/MSA.",
             downloadUrl = "https://www.microsoft.com/software-download/windows11"
         )
     )

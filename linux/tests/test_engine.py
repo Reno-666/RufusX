@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine.device_manager import filter_lsblk_devices  # noqa: E402
-from engine.flash_helper import main as helper_main  # noqa: E402
+from engine.flash_helper import _find_uefi_ntfs_image, main as helper_main  # noqa: E402
 from engine.iso_inspector import compute_checksums, inspect_image  # noqa: E402
 from engine.win_unattend import WindowsExperienceOptions, build_autounattend_xml  # noqa: E402
 
@@ -157,6 +157,12 @@ class TestFlashHelperOnFileTarget(unittest.TestCase):
 
             rc_bb = helper_main(["badblocks", "--device", dst_img, "--allow-file-target"])
             self.assertEqual(rc_bb, 0)
+
+    def test_embedded_uefi_ntfs_image_present(self) -> None:
+        img = _find_uefi_ntfs_image()
+        self.assertIsNotNone(img)
+        assert img is not None
+        self.assertEqual(os.path.getsize(img), 1048576)
 
 
 if __name__ == "__main__":

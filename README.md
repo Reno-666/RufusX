@@ -13,14 +13,16 @@
 ### 1. Phiên bản Linux (`linux/` — GTK4 + Libadwaita)
 - **Hai chế độ ghi như Rufus**:
   - **DD / Raw Streaming**: Ghi trực tiếp các tệp `.iso` Hybrid (Ubuntu, Mint, Fedora, Arch, SystemRescue, Rescuezilla, Ventoy, GParted Live), `.img`, `.raw`, `.bin` và **tự động giải nén streaming** cho `.gz`, `.xz`, `.zst`, `.bz2` không tốn dung lượng tạm.
-  - **ISO File-Copy (UEFI)**: Tự tạo bảng phân vùng **GPT / MBR**, định dạng **FAT32 / exFAT / NTFS**, xả nội dung ISO Windows 10/11 bằng `7z`, tự động nhận diện `sources/install.wim` > 4 GB (hỗ trợ chia tệp bằng `wimsplit` nếu có).
+  - **Windows / ISO UEFI:NTFS chuẩn Rufus (Boot được Windows 7/8/10/11 100%)**: Tự động tạo **2 phân vùng chuẩn Rufus** — Phân vùng 1 (**exFAT** hoặc **NTFS**) chứa toàn bộ tệp Windows ISO (kể cả `sources/install.wim` > 4 GB mà không cần chia tệp!) + Phân vùng 2 (**`UEFI:NTFS` 1 MiB** nhúng sẵn driver `exfat_x64/aa64.efi` & `ntfs_x64/aa64.efi` của Rufus) để mọi mainboard UEFI đều boot thẳng vào bộ cài Windows. Tự động trích `efi/boot/bootx64.efi` từ `boot.wim` nếu ISO thiếu, và cài thêm GRUB Legacy BIOS (`ntldr /bootmgr`) nếu chọn MBR và máy có `grub-pc`.
 - **Tùy chỉnh Windows User Experience (chuẩn Rufus 4.16)**: Tự sinh tệp `autounattend.xml` bỏ qua kiểm tra TPM 2.0 / Secure Boot / 4 GB RAM khi cứu máy đời cũ, bỏ qua bắt buộc tài khoản Microsoft Online, tắt câu hỏi quyền riêng tư, bật lại menu chuột phải cổ điển Windows 11, và tạo sẵn tài khoản cục bộ (hỗ trợ cả dấu chấm trong tên user).
 - **Khóa an toàn đa lớp**: Tự động lọc và chặn tuyệt đối mọi ổ đĩa chứa `/`, `/boot`, `/home`, `[SWAP]` ở cả giao diện lẫn helper đặc quyền `pkexec`.
 - **Báo cáo tốc độ cổng USB** (USB 2.0 / 3.0 / 3.2 / 4.0 / 4.1) từ `sysfs`.
 - **Xác minh SHA-256 sau khi ghi**, tính mã băm **SHA-256 / MD5**, **Định dạng nhanh cứu USB lỗi phân vùng**, **Quét Bad Blocks (chỉ đọc)**, **Đẩy USB an toàn** (`udisksctl power-off`).
 
 ### 2. Phiên bản Android (`android/` — Kotlin + Jetpack Compose + USB OTG)
-- **Ghi tệp ISO / IMG / `.img.gz` trực tiếp qua USB OTG — KHÔNG CẦN ROOT**: Cài đặt giao thức USB Mass Storage Bulk-Only Transport (CBW/CSW) cùng bộ lệnh SCSI (`INQUIRY`, `TEST UNIT READY`, `REQUEST SENSE`, `READ CAPACITY 10/16`, `READ 10`, `WRITE 10`, `SYNCHRONIZE CACHE 10`) chạy hoàn toàn ở user-space.
+- **Ghi được hầu hết mọi ISO từ Windows, Linux & Android PC — KHÔNG CẦN ROOT**:
+  - **Chế độ DD / Raw**: Ghi trực tiếp Linux Hybrid ISO (Ubuntu, Mint, Arch, Fedora, SystemRescue, Rescuezilla, Ventoy, GParted), **Android-x86 / Bliss OS**, `.img`, `.raw` và **giải nén streaming `.img.gz`** qua USB OTG Bulk-Only SCSI.
+  - **Chế độ Windows UEFI:NTFS (chuẩn Rufus)**: Tự đọc trực tiếp cấu trúc **Windows UDF 1.02 / ISO-9660** (`UdfIsoReader`), tự tạo **MBR 2 phân vùng (exFAT hỗ trợ `install.wim` > 4 GB + phân vùng `UEFI:NTFS` 1 MiB)** và sinh luôn **`autounattend.xml`** (bỏ qua TPM/Secure Boot/4 GB RAM/Microsoft Account) ngay trên điện thoại Android!
 - **Giữ kết nối ổn định khi tắt màn hình**: Sử dụng Android Foreground Service kèm `PARTIAL_WAKE_LOCK` và thanh thông báo tiến độ thực (MB/s, %).
 - **Phân tích cấu trúc ISO trước khi ghi**: Tự nhận diện Hybrid MBR/GPT, ISO-9660, El Torito, GZIP và cảnh báo sớm nếu chọn Windows ISO không hỗ trợ ghi DD trực tiếp.
 - **Xác minh SHA-256 ngược từ USB** sau khi ghi xong để đảm bảo USB cứu hộ không lỗi bit.
@@ -64,15 +66,19 @@ RufusX/
 Tải bản đóng gói sẵn tại [Releases](https://github.com/Reno-666/RufusX/releases) tương ứng với distro của bạn:
 
 ```bash
+# Chạy ngay KHÔNG cần cài đặt (AppImage — mọi distro Linux x86_64)
+chmod +x RufusX-v1.1.0-x86_64.AppImage
+./RufusX-v1.1.0-x86_64.AppImage
+
 # Arch Linux / EndeavourOS / Manjaro
-sudo pacman -U RufusX-v1.0.0-arch-linux-any.pkg.tar.zst
+sudo pacman -U RufusX-v1.1.0-arch-linux-any.pkg.tar.zst
 
 # Ubuntu / Debian / Linux Mint
-sudo apt install ./RufusX-v1.0.0-linux-all.deb
+sudo apt install ./RufusX-v1.1.0-linux-all.deb
 
-# Mọi distro Linux (Portable — chạy ngay không cần cài)
-tar -xzf RufusX-v1.0.0-linux-portable.tar.gz
-cd RufusX-v1.0.0-linux-portable
+# Portable (.tar.gz)
+tar -xzf RufusX-v1.1.0-linux-portable.tar.gz
+cd RufusX-v1.1.0-linux-portable
 ./rufusx-run.sh   # hoặc ./install.sh để thêm vào menu ứng dụng
 ```
 

@@ -7,13 +7,19 @@ import android.hardware.usb.UsbManager
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.rufusx.app.usb.AndroidFlashMode
 import com.rufusx.app.usb.AndroidImageInfo
 import com.rufusx.app.usb.Fat32Formatter
+import com.rufusx.app.usb.FileChannelSource
 import com.rufusx.app.usb.FlashService
 import com.rufusx.app.usb.IsoInspector
 import com.rufusx.app.usb.IsoInspector.toHex
+import com.rufusx.app.usb.ScsiBlockWriter
 import com.rufusx.app.usb.ScsiMassStorage
 import com.rufusx.app.usb.UsbBlockDeviceInfo
+import com.rufusx.app.usb.WindowsExFatFlasher
+import com.rufusx.app.usb.WindowsExperienceConfig
+import java.io.FileInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,6 +71,8 @@ data class RufusXUiState(
     val usbDevices: List<UsbCandidate> = emptyList(),
     val selectedUsbIndex: Int = 0,
     val selectedImage: AndroidImageInfo? = null,
+    val flashMode: AndroidFlashMode = AndroidFlashMode.DD_RAW,
+    val windowsExperience: WindowsExperienceConfig = WindowsExperienceConfig(),
     val verifyAfterWrite: Boolean = true,
     val formatLabel: String = "RUFUSX_USB",
     val isBusy: Boolean = false,
@@ -106,6 +114,14 @@ class RufusXViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleVerify(enabled: Boolean) {
         _state.update { it.copy(verifyAfterWrite = enabled) }
+    }
+
+    fun setFlashMode(mode: AndroidFlashMode) {
+        _state.update { it.copy(flashMode = mode) }
+    }
+
+    fun updateWindowsExperience(transform: (WindowsExperienceConfig) -> WindowsExperienceConfig) {
+        _state.update { it.copy(windowsExperience = transform(it.windowsExperience)) }
     }
 
     fun updateFormatLabel(label: String) {
@@ -174,12 +190,13 @@ class RufusXViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update {
                     it.copy(
                         selectedImage = info,
+                        flashMode = info.recommendedMode,
                         lastSha256 = null,
                         lastMd5 = null,
                         stageText = "Đã nạp ${info.filename} (${IsoInspector.formatBytes(info.sizeBytes)}). Sẵn sàng ghi."
                     )
                 }
-                appendLog("Đã chọn tệp: ${info.filename} (${IsoInspector.formatBytes(info.sizeBytes)}, hybrid=${info.isHybridMbr}, gzip=${info.isGzip}).")
+                appendLog("Đã chọn tệp: ${info.filename} (${IsoInspector.formatBytes(info.sizeBytes)}, mode=${info.recommendedMode}, win=${info.isWindowsIso}).")
             }.onFailure { err ->
                 emitToast("Không đọc được tệp: ${err.message}")
                 appendLog("[LỖI] Đọc tệp ISO thất bại: ${err.message}")
@@ -240,6 +257,8 @@ class RufusXViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val verify = _state.value.verifyAfterWrite
+        val mode = _state.value.flashMode
+        val wueCfg = _state.value.windowsExperience
         cancelFlag.set(false)
         val ctx = getApplication<Application>()
         FlashService.start(ctx, "Đang ghi ${img.filename}")
@@ -249,7 +268,7 @@ class RufusXViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     isBusy = true,
                     progress = 0f,
-                    isIndeterminate = img.isGzip,
+                    isIndeterminate = mode == AndroidFlashMode.DD_RAW && img.isGzip,
                     speedMbps = 0.0,
                     etaSeconds = -1,
                     writtenBytes = 0L,
@@ -258,6 +277,62 @@ class RufusXViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 ScsiMassStorage.open(usbManager, usb.usbDevice).use { storage ->
+                    if (mode == AndroidFlashMode.WINDOWS_UEFI_EXFAT) {
+                        val uefiBytes = ctx.assets.open("uefi-ntfs.img").use { it.readBytes() }
+                        val pfd = ctx.contentResolver.openFileDescriptor(uri, "r")
+                            ?: throw IllegalStateException("Không thể mở quyền truy cập ngẫu nhiên tới tệp ISO.")
+                        val startedMs = System.currentTimeMillis()
+                        appendLog("Bắt đầu tạo USB Windows UEFI:NTFS (exFAT + uefi-ntfs.img) cho ${img.filename} trên ${usb.title}.")
+                        val written = pfd.use { fd ->
+                            val fis = FileInputStream(fd.fileDescriptor)
+                            FileChannelSource(fis.channel, fis).use { source ->
+                                WindowsExFatFlasher.flashWindowsIso(
+                                    source = source,
+                                    writer = ScsiBlockWriter(storage),
+                                    uefiNtfsImg = uefiBytes,
+                                    volumeLabel = img.volumeLabel.ifBlank { "RUFUSX_WIN" },
+                                    unattendConfig = wueCfg,
+                                    onProgress = { pct, msg, doneBytes, totalBytes ->
+                                        val elapsedSec = maxOf((System.currentTimeMillis() - startedMs) / 1000.0, 0.001)
+                                        val bps = doneBytes / elapsedSec
+                                        val speedMb = bps / (1024.0 * 1024.0)
+                                        val eta = if (totalBytes > doneBytes && bps > 0) ((totalBytes - doneBytes) / bps).toLong() else -1L
+                                        _state.update {
+                                            it.copy(
+                                                progress = pct,
+                                                isIndeterminate = false,
+                                                speedMbps = speedMb,
+                                                etaSeconds = eta,
+                                                writtenBytes = doneBytes,
+                                                stageText = msg
+                                            )
+                                        }
+                                        FlashService.update(
+                                            ctx,
+                                            "Đang tạo USB Windows: ${img.filename}",
+                                            String.format(Locale.US, "%.1f MB/s · %d%%", speedMb, (pct * 100).toInt()),
+                                            (pct * 100).toInt()
+                                        )
+                                    },
+                                    isCancelled = { cancelFlag.get() }
+                                )
+                            }
+                        }
+                        _state.update {
+                            it.copy(
+                                isBusy = false,
+                                isIndeterminate = false,
+                                progress = 1f,
+                                writtenBytes = written,
+                                etaSeconds = 0,
+                                stageText = "Hoàn tất tạo USB cài Windows (${IsoInspector.formatBytes(written)}) chuẩn UEFI:NTFS! Cắm vào PC là boot ngay."
+                            )
+                        }
+                        appendLog("[OK] Đã tạo xong USB Windows UEFI:NTFS (${IsoInspector.formatBytes(written)}) trên ${usb.title}.")
+                        emitToast("Tạo USB cài Windows thành công! Sẵn sàng cắm vào PC.")
+                        return@launch
+                    }
+
                     val blockSize = storage.info.blockSize
                     val chunkBytes = 64 * 1024 // 64 KB mỗi lần truyền ổn định cho OTG
                     val buffer = ByteArray(chunkBytes)
