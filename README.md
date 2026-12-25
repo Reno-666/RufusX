@@ -61,15 +61,29 @@ RufusX/
 
 ### Trên Linux
 
-Yêu cầu: Python 3.10+, GTK 4, Libadwaita 1 (`python-gobject`, `gtk4`, `libadwaita`), `polkit` (`pkexec`), `parted`, `dosfstools`, `7z` (tùy chọn thêm `exfatprogs`, `ntfs-3g`, `wimtools`).
+Tải bản đóng gói sẵn tại [Releases](https://github.com/Reno-666/RufusX/releases) tương ứng với distro của bạn:
+
+```bash
+# Arch Linux / EndeavourOS / Manjaro
+sudo pacman -U RufusX-v1.0.0-arch-linux-any.pkg.tar.zst
+
+# Ubuntu / Debian / Linux Mint
+sudo apt install ./RufusX-v1.0.0-linux-all.deb
+
+# Mọi distro Linux (Portable — chạy ngay không cần cài)
+tar -xzf RufusX-v1.0.0-linux-portable.tar.gz
+cd RufusX-v1.0.0-linux-portable
+./rufusx-run.sh   # hoặc ./install.sh để thêm vào menu ứng dụng
+```
+
+Yêu cầu hệ thống: Python 3.10+, GTK 4, Libadwaita 1 (`python-gobject`, `gtk4`, `libadwaita`), `polkit` (`pkexec`), `parted`, `dosfstools`, `7z` (tùy chọn thêm `exfatprogs`, `ntfs-3g`, `wimtools`).
 
 ```bash
 # Chạy trực tiếp từ mã nguồn
 python3 linux/rufusx.py
 
-# Hoặc cài vào menu ứng dụng người dùng (~/.local)
-bash linux/install.sh
-rufusx
+# Tự đóng gói bản phát hành Linux (.pkg.tar.zst, .deb, .tar.gz)
+bash linux/build_packages.sh 1.0.0
 
 # Chạy bộ kiểm thử đơn vị
 python3 -m unittest discover -s linux/tests -v

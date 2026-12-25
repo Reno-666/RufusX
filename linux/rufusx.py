@@ -22,7 +22,18 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(ROOT_DIR)
 HELPER_PATH = os.path.join(ROOT_DIR, "engine", "flash_helper.py")
 CSS_PATH = os.path.join(ROOT_DIR, "ui", "style.css")
-ICON_PATH = os.path.join(REPO_ROOT, "assets", "icons", "rufusx-64.png")
+ICON_PATH = next(
+    (
+        p
+        for p in (
+            os.path.join(ROOT_DIR, "assets", "icons", "rufusx-64.png"),
+            os.path.join(REPO_ROOT, "assets", "icons", "rufusx-64.png"),
+            "/usr/share/icons/hicolor/scalable/apps/rufusx.svg",
+        )
+        if os.path.isfile(p)
+    ),
+    "",
+)
 
 from engine.device_manager import UsbDevice, list_usb_devices  # noqa: E402
 from engine.iso_inspector import ImageInfo, compute_checksums, format_bytes, inspect_image  # noqa: E402

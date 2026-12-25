@@ -14,10 +14,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Kiểm thử lõi Linux RufusX
+      - name: Kiểm thử và đóng gói Linux RufusX
         run: |
           python3 -m unittest discover -s linux/tests -v
           python3 -m py_compile linux/rufusx.py linux/engine/*.py
+          bash linux/build_packages.sh 1.0.0
+      - name: Tải lên gói phát hành Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: rufusx-linux-packages
+          path: dist/linux/*
 
   android-build:
     runs-on: ubuntu-latest

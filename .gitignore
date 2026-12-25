@@ -16,6 +16,7 @@ android/.idea/
 *.keystore
 
 # Hệ thống & tệp tạm
+dist/
 .DS_Store
 Thumbs.db
 *.swp
