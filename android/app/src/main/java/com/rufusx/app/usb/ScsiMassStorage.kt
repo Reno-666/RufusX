@@ -173,14 +173,18 @@ class ScsiMassStorage private constructor(
 
     companion object {
         private const val SUBCLASS_SCSI = 6
+        private const val SUBCLASS_SFF8070I = 5
+        private const val SUBCLASS_ATAPI = 2
         private const val PROTOCOL_BOT = 0x50
 
         fun findMassStorageInterface(device: UsbDevice): UsbInterface? {
             for (i in 0 until device.interfaceCount) {
                 val iface = device.getInterface(i)
                 if (iface.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE &&
-                    iface.interfaceSubclass == SUBCLASS_SCSI &&
-                    iface.interfaceProtocol == PROTOCOL_BOT
+                    iface.interfaceProtocol == PROTOCOL_BOT &&
+                    (iface.interfaceSubclass == SUBCLASS_SCSI ||
+                        iface.interfaceSubclass == SUBCLASS_SFF8070I ||
+                        iface.interfaceSubclass == SUBCLASS_ATAPI)
                 ) {
                     return iface
                 }

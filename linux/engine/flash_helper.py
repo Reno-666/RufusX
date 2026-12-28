@@ -48,6 +48,19 @@ def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[s
     return proc
 
 
+def wipe_head_and_tail(device_path: str) -> None:
+    """Xóa sạch 2 MiB đầu và 2 MiB cuối đĩa để diệt sạch MBR, GPT dự phòng và phân vùng UEFI:NTFS cũ."""
+    zeros = b"\x00" * (2 * 1024 * 1024)
+    total = _blockdev_size(device_path)
+    with open(device_path, "r+b", buffering=0) as dev:
+        dev.write(zeros)
+        if total > 4 * 1024 * 1024:
+            dev.seek(total - len(zeros))
+            dev.write(zeros)
+        dev.flush()
+        os.fsync(dev.fileno())
+
+
 def unmount_all_partitions(device_path: str) -> None:
     emit("stage", stage="unmount", message=f"Đang gỡ gắn kết các phân vùng trên {device_path}...")
     proc = subprocess.run(
@@ -62,6 +75,8 @@ def unmount_all_partitions(device_path: str) -> None:
             part_path = parts[0]
             emit("log", message=f"Gỡ gắn kết {part_path} ({parts[1].strip()})")
             subprocess.run(["umount", "-f", part_path], capture_output=True, check=False)
+            if shutil.which("udisksctl"):
+                subprocess.run(["udisksctl", "unmount", "-b", part_path, "--no-user-interaction"], capture_output=True, check=False)
 
 
 def open_image_stream(image_path: str) -> tuple[BinaryIO, str, int | None, subprocess.Popen | None]:
@@ -140,6 +155,8 @@ def cmd_flash_dd(args: argparse.Namespace) -> None:
     ensure_safe_target(args.device, args.allow_file_target)
     if not args.allow_file_target:
         unmount_all_partitions(args.device)
+        # Xóa sạch đầu & cuối đĩa trước khi ghi DD để diệt dấu vết phân vùng UEFI:NTFS / Backup GPT cũ
+        wipe_head_and_tail(args.device)
 
     stream, comp, total_size, subproc = open_image_stream(args.image)
     emit(
@@ -546,12 +563,8 @@ def cmd_format(args: argparse.Namespace) -> None:
     ensure_safe_target(args.device, False)
     unmount_all_partitions(args.device)
 
-    emit("stage", stage="wipe", message=f"Đang xóa sạch bảng phân vùng cũ trên {args.device}...")
-    # Zero 2MB đầu để xóa sạch dấu vết Hybrid ISO/GPT cũ
-    with open(args.device, "r+b", buffering=0) as dev:
-        dev.write(b"\x00" * (2 * 1024 * 1024))
-        dev.flush()
-        os.fsync(dev.fileno())
+    emit("stage", stage="wipe", message=f"Đang xóa sạch bảng phân vùng cũ (đầu & cuối đĩa) trên {args.device}...")
+    wipe_head_and_tail(args.device)
 
     part_path = _repartition_single(args.device, args.scheme, args.fs)
     emit("stage", stage="format", message=f"Đang định dạng {args.fs.upper()} với nhãn '{args.label}'...")

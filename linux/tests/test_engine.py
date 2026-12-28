@@ -34,7 +34,7 @@ class TestDeviceSafety(unittest.TestCase):
                     "ro": False,
                     "hotplug": False,
                     "type": "disk",
-                    "children": [{"mountpoints": ["/", "/boot/efi"]}],
+                    "children": [{"mountpoints": ["/", "/efi"]}],
                 },
                 {
                     "name": "sda",
@@ -52,15 +52,18 @@ class TestDeviceSafety(unittest.TestCase):
                 {
                     "name": "sdb",
                     "path": "/dev/sdb",
-                    "size": 32_000_000_000,
-                    "model": "Ultra Fit",
-                    "vendor": "SanDisk",
+                    "size": 16_000_000_000,
+                    "model": "SanDisk 3.2Gen1",
+                    "vendor": "USB",
                     "tran": "usb",
-                    "rm": True,
+                    "rm": False,
                     "ro": False,
-                    "hotplug": True,
+                    "hotplug": False,
                     "type": "disk",
-                    "children": [{"mountpoints": ["/run/media/tien/USB"]}],
+                    "children": [
+                        {"label": "WIN10_PRO", "mountpoints": ["/run/media/tien/WIN10_PRO"]},
+                        {"label": "RUFUS_BOOT", "mountpoints": []},
+                    ],
                 },
                 {
                     "name": "sdc",
@@ -79,6 +82,7 @@ class TestDeviceSafety(unittest.TestCase):
         }
         normal = filter_lsblk_devices(sample, include_fixed_usb=False)
         self.assertEqual([d.path for d in normal], ["/dev/sdb"])
+        self.assertEqual(normal[0].partition_labels, ["WIN10_PRO", "RUFUS_BOOT"])
 
         with_fixed = filter_lsblk_devices(sample, include_fixed_usb=True)
         self.assertEqual([d.path for d in with_fixed], ["/dev/sdb", "/dev/sdc"])

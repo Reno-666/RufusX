@@ -69,6 +69,7 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.set_size_request(560, 580)
 
         self.devices: list[UsbDevice] = []
+        self._last_device_sigs: list[tuple] = []
         self.selected_image: ImageInfo | None = None
         self.active_proc: subprocess.Popen[str] | None = None
         self.is_busy = False
@@ -77,8 +78,39 @@ class RufusXWindow(Adw.ApplicationWindow):
 
         self._apply_theme_class()
         self._build_ui()
-        self.refresh_devices()
-        self.append_log("Khởi động RufusX Linux (dựa trên kiến trúc Rufus 4.16).")
+        self._setup_usb_hotplug_monitor()
+        self.refresh_devices(force=True)
+        self.append_log("Khởi động RufusX Linux (tự động theo dõi cắm/rút USB).")
+
+    def _setup_usb_hotplug_monitor(self) -> None:
+        """Tự động phát hiện ngay khi người dùng cắm/rút USB (kể cả USB chứa Windows/Linux)."""
+        self._vol_monitor = Gio.VolumeMonitor.get()
+        for sig in ("drive-connected", "drive-disconnected", "drive-changed", "volume-added", "volume-removed"):
+            self._vol_monitor.connect(sig, lambda *_a: self._schedule_hotplug_refresh())
+        # Poll nhẹ mỗi 2 giây khi không bận để bắt cả USB không phát sự kiện volume (ví dụ USB đã xóa phân vùng)
+        GLib.timeout_add_seconds(2, self._on_usb_poll_tick)
+
+        # Phím tắt F5 làm mới nhanh
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_ctrl)
+
+    def _on_key_pressed(self, _ctrl: Gtk.EventControllerKey, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
+        if keyval == Gdk.KEY_F5 and not self.is_busy:
+            self.refresh_devices(force=True)
+            return True
+        return False
+
+    def _schedule_hotplug_refresh(self) -> None:
+        if self.is_busy:
+            return
+        # Đợi ngắn 600ms để kernel hoàn tất đọc bảng phân vùng USB mới cắm (đặc biệt USB Windows 2 phân vùng)
+        GLib.timeout_add(600, lambda: (self.refresh_devices(force=False), False)[1])
+
+    def _on_usb_poll_tick(self) -> bool:
+        if not self.is_busy:
+            self.refresh_devices(force=False)
+        return True
 
     def _apply_theme_class(self) -> None:
         mgr = Adw.StyleManager.get_default()
@@ -113,7 +145,7 @@ class RufusXWindow(Adw.ApplicationWindow):
 
         # Các nút công cụ góc phải (dùng vector symbolic icons chuẩn, không emoji)
         self.btn_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Làm mới danh sách USB (F5)")
-        self.btn_refresh.connect("clicked", lambda *_: self.refresh_devices())
+        self.btn_refresh.connect("clicked", lambda *_: self.refresh_devices(force=True))
         header.pack_end(self.btn_refresh)
 
         self.btn_theme = Gtk.Button(icon_name="weather-clear-night-symbolic", tooltip_text="Chuyển giao diện Sáng / Tối")
@@ -158,16 +190,21 @@ class RufusXWindow(Adw.ApplicationWindow):
 
         # Nhóm 1: Thiết bị USB đích
         grp_usb = Adw.PreferencesGroup(title="1. Thiết bị USB đích")
+        btn_inline_refresh = Gtk.Button(label="Quét lại USB")
+        btn_inline_refresh.set_icon_name("view-refresh-symbolic")
+        btn_inline_refresh.connect("clicked", lambda *_: self.refresh_devices(force=True))
+        grp_usb.set_header_suffix(btn_inline_refresh)
+
         self.usb_model = Gtk.StringList.new(["Đang quét thiết bị USB..."])
-        self.row_usb = Adw.ComboRow(title="Ổ đĩa USB", subtitle="Cắm USB rồi bấm Làm mới nếu chưa hiện", model=self.usb_model)
+        self.row_usb = Adw.ComboRow(title="Ổ đĩa USB", subtitle="Tự động phát hiện ngay khi bạn cắm USB vào máy", model=self.usb_model)
         self.row_usb.connect("notify::selected", lambda *_: self._update_action_state())
         grp_usb.add(self.row_usb)
 
         self.row_fixed_usb = Adw.SwitchRow(
-            title="Hiện ổ cứng gắn ngoài USB cố định",
+            title="Hiện ổ cứng gắn ngoài USB cố định (> 256 GB)",
             subtitle="Tương đương tùy chọn nâng cao trong Rufus (vẫn chặn tuyệt đối ổ hệ thống)",
         )
-        self.row_fixed_usb.connect("notify::active", lambda *_: self.refresh_devices())
+        self.row_fixed_usb.connect("notify::active", lambda *_: self.refresh_devices(force=True))
         grp_usb.add(self.row_fixed_usb)
         box.append(grp_usb)
 
@@ -386,21 +423,38 @@ class RufusXWindow(Adw.ApplicationWindow):
         return scroll
 
     # ── Xử lý thiết bị & tệp ISO ────────────────────────────────────────────────
-    def refresh_devices(self) -> None:
+    def refresh_devices(self, force: bool = True) -> None:
         include_fixed = self.row_fixed_usb.get_active()
         try:
-            self.devices = list_usb_devices(include_fixed_usb=include_fixed)
+            new_devices = list_usb_devices(include_fixed_usb=include_fixed)
         except Exception as exc:  # noqa: BLE001
-            self.devices = []
-            self.append_log(f"Lỗi quét USB: {exc}")
+            new_devices = []
+            if force:
+                self.append_log(f"Lỗi quét USB: {exc}")
 
-        labels = [d.display_name for d in self.devices] if self.devices else ["Không tìm thấy thiết bị USB nào"]
+        new_sigs = [d.signature for d in new_devices]
+        if not force and new_sigs == self._last_device_sigs:
+            return
+
+        prev_path = self._current_device().path if self._current_device() else None
+        self.devices = new_devices
+        self._last_device_sigs = new_sigs
+
+        labels = [d.display_name for d in self.devices] if self.devices else ["Chưa phát hiện thiết bị USB"]
         self.usb_model.splice(0, self.usb_model.get_n_items(), labels)
-        self.row_usb.set_selected(0)
+
+        # Giữ nguyên thiết bị người dùng đang chọn nếu vẫn đang cắm
+        sel_idx = 0
+        if prev_path:
+            for i, d in enumerate(self.devices):
+                if d.path == prev_path:
+                    sel_idx = i
+                    break
+        self.row_usb.set_selected(sel_idx)
         self.row_usb.set_subtitle(
-            f"Tìm thấy {len(self.devices)} thiết bị USB hợp lệ"
+            f"Tìm thấy {len(self.devices)} thiết bị USB (tự động cập nhật khi cắm/rút)"
             if self.devices
-            else "Hãy cắm USB vào máy rồi bấm nút Làm mới ở thanh tiêu đề"
+            else "Hãy cắm USB vào máy — RufusX sẽ tự nhận diện ngay"
         )
         self._update_action_state()
 
