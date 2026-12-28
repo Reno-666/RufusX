@@ -20,12 +20,42 @@ jobs:
           python3 -m py_compile linux/rufusx.py linux/engine/*.py
           curl -fSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
           chmod +x /tmp/appimagetool
-          bash linux/build_packages.sh 1.2.0 /tmp/appimagetool
+          bash linux/build_packages.sh 1.3.0 /tmp/appimagetool
       - name: Tải lên gói phát hành Linux
         uses: actions/upload-artifact@v4
         with:
           name: rufusx-linux-packages
           path: dist/linux/*
+
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cài đặt Rust stable MSVC x64
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo Windows
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            windows/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('windows/Cargo.toml') }}
+      - name: Chạy kiểm thử và biên dịch RufusX Windows x64 (.exe)
+        working-directory: windows
+        shell: pwsh
+        run: |
+          cargo test
+          cargo build --release
+          New-Item -ItemType Directory -Force -Path ../dist/windows | Out-Null
+          Copy-Item target/release/rufusx.exe ../dist/windows/RufusX-v1.3.0-windows-x64.exe
+      - name: Tải lên RufusX Windows .exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: rufusx-windows-exe
+          path: dist/windows/RufusX-v1.3.0-windows-x64.exe
 
   android-build:
     runs-on: ubuntu-latest
@@ -35,6 +65,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
       - name: Chạy kiểm thử và build APK Android
         working-directory: android
         run: |

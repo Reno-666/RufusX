@@ -15,6 +15,9 @@ android/.idea/
 *.jks
 *.keystore
 
+# Rust / Windows
+windows/target/
+
 # Hệ thống & tệp tạm
 dist/
 .DS_Store

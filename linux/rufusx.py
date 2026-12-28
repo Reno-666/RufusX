@@ -156,7 +156,7 @@ class RufusXWindow(Adw.ApplicationWindow):
         title_lbl = Gtk.Label(label="RufusX")
         title_lbl.add_css_class("title-3")
         brand_box.append(title_lbl)
-        ver_lbl = Gtk.Label(label="v1.2")
+        ver_lbl = Gtk.Label(label="v1.3")
         ver_lbl.add_css_class("rufusx-badge")
         ver_lbl.add_css_class("rufusx-badge-green")
         brand_box.append(ver_lbl)

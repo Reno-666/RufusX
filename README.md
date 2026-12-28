@@ -1,10 +1,10 @@
-# RufusX — Tạo USB Khởi Động & Cứu Hộ PC cho Linux và Android
+# RufusX — Tạo USB Khởi Động & Cứu Hộ PC cho Windows, Linux và Android
 
 <p align="center">
   <img src="assets/icons/rufusx-128.png" alt="Biểu tượng RufusX" width="112" height="112" />
 </p>
 
-**RufusX** là phiên bản viết lại hoàn toàn lấy cảm hứng từ **Rufus 4.16**, thiết kế chuyên biệt cho **Linux** và **Android** với mục tiêu cốt lõi: **ghi tệp ISO cứu hộ / cài đặt hệ điều hành ra USB ngay cả khi máy tính khác bị hỏng**, kể cả khi trên tay bạn chỉ có một chiếc điện thoại Android và cáp USB OTG (không cần Root).
+**RufusX** là phiên bản viết lại hoàn toàn lấy cảm hứng từ **Rufus 4.16**, thiết kế đồng bộ cho cả **Windows (`.exe`)**, **Linux (AppImage / Arch / Debian)** và **Android (USB OTG không cần Root)** với mục tiêu cốt lõi: **ghi tệp ISO cứu hộ / cài đặt hệ điều hành ra USB ngay cả khi máy tính khác bị hỏng**.
 
 ---
 
@@ -28,7 +28,15 @@
 - **Xác minh SHA-256 ngược từ USB** sau khi ghi xong để đảm bảo USB cứu hộ không lỗi bit.
 - **Cứu & Format nhanh USB sang FAT32 ngay trên điện thoại**: Tự tạo MBR + VBR + FSInfo + bảng FAT32 sạch bằng Kotlin thuần sau khi ghi ISO xong, cùng công cụ **Wipe MBR/GPT** và **Quét Bad Blocks**.
 
-### 3. Tính năng cứu hộ chung cho cả hai nền tảng
+### 3. Phiên bản Windows (`windows/` — Rust Native `.exe` đơn tệp)
+- **Đơn tệp `.exe` Portable (không cần cài đặt, không phụ thuộc Edge WebView2 / .NET / Python)**: Chạy mượt trên Windows 10, Windows 11, **Ghost Spectre Superlite** và cả môi trường **WinPE**.
+- **Nhúng sẵn biểu tượng `rufusx.ico`, quyền quản trị UAC và `uefi-ntfs.img` (1 MiB)** ngay trong `.exe`.
+- **Hai chế độ ghi hoàn chỉnh**:
+  - **DD / Raw Streaming**: Khóa/gỡ phân vùng qua Win32 API (`FSCTL_LOCK_VOLUME` / `FSCTL_DISMOUNT_VOLUME`), ghi trực tiếp vào `\\.\PhysicalDriveN` (tự giải nén `.gz`/`.xz`) + xác minh **SHA-256 ngược**.
+  - **Windows UEFI:NTFS (Chuẩn Rufus)**: Tự tạo 2 phân vùng (**NTFS/exFAT** hỗ trợ `install.wim` > 4 GB + phân vùng **`UEFI:NTFS` 1 MiB**), mount ISO bằng `Mount-DiskImage` + sao chép siêu tốc bằng `robocopy` và tạo **`autounattend.xml`** (bỏ TPM/Secure Boot/RAM/MSA + menu chuột phải cổ điển Win 11).
+- **Khóa an toàn tuyệt đối**: Chặn mọi ổ `IsSystem`, `IsBoot` và ổ gắn trong (không bao giờ ghi nhầm ổ `C:\`).
+
+### 4. Tính năng cứu hộ chung cho cả ba nền tảng
 - **Kho 22 ISO Cứu Hộ & Hệ Điều Hành (có tìm kiếm & lọc danh mục)**: Windows 11/10 gốc, Ghost Spectre Win 10/11 Superlite, Hiren's BootCD PE, CachyOS, EndeavourOS, Debian, Arch, Ubuntu, Linux Mint, Fedora, Zorin OS, Bazzite, Kali Linux, Ventoy, SystemRescue, Rescuezilla, GParted Live, Memtest86+, Bliss OS và FydeOS.
 - **Giao diện Dark OLED & Light Mode** theo hệ thống thiết kế tại [`design-system/rufusx/MASTER.md`](design-system/rufusx/MASTER.md): tương phản chuẩn WCAG AA, icon vector đồng nhất, số liệu tốc độ/ETA dạng `tabular-nums`, hộp thoại xác nhận 2 lớp chống ghi nhầm USB, nhật ký kỹ thuật sao chép nhanh.
 - **Bộ biểu tượng mới**: Vector SVG/PNG cho Linux (`assets/icons/`) và Adaptive Icon + Monochrome Icon cho Android 13+.
@@ -60,6 +68,18 @@ RufusX/
 ---
 
 ## Hướng dẫn cài đặt & sử dụng
+
+### Trên Windows
+
+Tải trực tiếp tệp đơn **`RufusX-v1.3.0-windows-x64.exe`** tại [Releases](https://github.com/Reno-666/RufusX/releases) rồi nhấp đúp để chạy ngay (Windows sẽ hiện hộp thoại UAC xin quyền Administrator để ghi USB).
+
+Tự biên dịch từ mã nguồn trên Windows (cần Rust toolchain):
+```powershell
+cd windows
+cargo test
+cargo build --release
+# Tệp .exe nằm tại: windows\target\release\rufusx.exe
+```
 
 ### Trên Linux
 

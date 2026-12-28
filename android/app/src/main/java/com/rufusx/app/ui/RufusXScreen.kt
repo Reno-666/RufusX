@@ -161,7 +161,7 @@ fun RufusXScreen(
                             shape = RoundedCornerShape(999.dp)
                         ) {
                             Text(
-                                "v1.2",
+                                "v1.3",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
