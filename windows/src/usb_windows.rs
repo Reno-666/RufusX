@@ -6,7 +6,7 @@ use flate2::read::GzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -363,20 +363,13 @@ pub fn flash_dd_stream_to_target(
 #[cfg(windows)]
 mod win_impl {
     use super::*;
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-    };
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::{FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const GENERIC_READ: u32 = 0x8000_0000;
-    const GENERIC_WRITE: u32 = 0x4000_0000;
 
     fn run_powershell(script: &str) -> Result<String, String> {
         let out = Command::new("powershell.exe")
@@ -420,24 +413,32 @@ mod win_impl {
                 continue;
             }
             let vol = format!(r"\\.\{clean}:");
-            let wide: Vec<u16> = OsStr::new(&vol).encode_wide().chain(std::iter::once(0)).collect();
-            unsafe {
-                let h = CreateFileW(
-                    wide.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    std::ptr::null(),
-                    OPEN_EXISTING,
-                    0,
-                    std::ptr::null_mut(),
-                );
-                if h != INVALID_HANDLE_VALUE {
+            if let Ok(file) = OpenOptions::new().read(true).write(true).open(&vol) {
+                let h = file.as_raw_handle() as _;
+                unsafe {
                     let mut br = 0u32;
-                    let _ = DeviceIoControl(h, FSCTL_LOCK_VOLUME, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut br, std::ptr::null_mut());
-                    let _ = DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut br, std::ptr::null_mut());
-                    let _ = CloseHandle(h);
-                    let _ = tx.send(WorkerEvent::Log(format!("Đã khóa và tháo phân vùng {clean}:")));
+                    let _ = DeviceIoControl(
+                        h,
+                        FSCTL_LOCK_VOLUME,
+                        std::ptr::null(),
+                        0,
+                        std::ptr::null_mut(),
+                        0,
+                        &mut br,
+                        std::ptr::null_mut(),
+                    );
+                    let _ = DeviceIoControl(
+                        h,
+                        FSCTL_DISMOUNT_VOLUME,
+                        std::ptr::null(),
+                        0,
+                        std::ptr::null_mut(),
+                        0,
+                        &mut br,
+                        std::ptr::null_mut(),
+                    );
                 }
+                let _ = tx.send(WorkerEvent::Log(format!("Đã khóa và tháo phân vùng {clean}:")));
             }
         }
     }
@@ -651,8 +652,8 @@ $res | ConvertTo-Json -Depth 4 -Compress
 
             // Tạo autounattend.xml chuẩn Rufus 4.16 nếu bật
             if wue.is_any_active() {
-                let xml_path = Path::new(&format!("{usb_letter}:\\autounattend.xml"));
-                std::fs::write(xml_path, build_autounattend_xml(wue))
+                let xml_path = format!("{usb_letter}:\\autounattend.xml");
+                std::fs::write(&xml_path, build_autounattend_xml(wue))
                     .map_err(|e| format!("Không ghi được autounattend.xml: {e}"))?;
                 let _ = tx.send(WorkerEvent::Log("Đã tạo autounattend.xml (Windows User Experience) trên USB.".to_string()));
             }

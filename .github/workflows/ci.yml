@@ -48,7 +48,9 @@ jobs:
         shell: pwsh
         run: |
           cargo test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path ../dist/windows | Out-Null
           Copy-Item target/release/rufusx.exe ../dist/windows/RufusX-v1.3.0-windows-x64.exe
       - name: Tải lên RufusX Windows .exe

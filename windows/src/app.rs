@@ -458,7 +458,7 @@ impl eframe::App for RufusXApp {
                     })
                     .inner_margin(Margin::symmetric(16, 10))
                     .stroke(Stroke::new(
-                        1.0,
+                        1.0_f32,
                         if self.dark_mode {
                             Color32::from_rgba_premultiplied(148, 163, 184, 38)
                         } else {
