@@ -20,7 +20,7 @@ jobs:
           python3 -m py_compile linux/rufusx.py linux/engine/*.py
           curl -fSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
           chmod +x /tmp/appimagetool
-          bash linux/build_packages.sh 1.1.1 /tmp/appimagetool
+          bash linux/build_packages.sh 1.2.0 /tmp/appimagetool
       - name: Tải lên gói phát hành Linux
         uses: actions/upload-artifact@v4
         with:

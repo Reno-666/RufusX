@@ -29,7 +29,7 @@
 - **Cứu & Format nhanh USB sang FAT32 ngay trên điện thoại**: Tự tạo MBR + VBR + FSInfo + bảng FAT32 sạch bằng Kotlin thuần sau khi ghi ISO xong, cùng công cụ **Wipe MBR/GPT** và **Quét Bad Blocks**.
 
 ### 3. Tính năng cứu hộ chung cho cả hai nền tảng
-- **Kho ISO Cứu Hộ Chính Chủ**: Tích hợp sẵn danh mục đường dẫn tải chính thức của SystemRescue, Rescuezilla, Ventoy Live CD, GParted Live, Linux Mint, Ubuntu LTS, Memtest86+ và Windows 11.
+- **Kho 22 ISO Cứu Hộ & Hệ Điều Hành (có tìm kiếm & lọc danh mục)**: Windows 11/10 gốc, Ghost Spectre Win 10/11 Superlite, Hiren's BootCD PE, CachyOS, EndeavourOS, Debian, Arch, Ubuntu, Linux Mint, Fedora, Zorin OS, Bazzite, Kali Linux, Ventoy, SystemRescue, Rescuezilla, GParted Live, Memtest86+, Bliss OS và FydeOS.
 - **Giao diện Dark OLED & Light Mode** theo hệ thống thiết kế tại [`design-system/rufusx/MASTER.md`](design-system/rufusx/MASTER.md): tương phản chuẩn WCAG AA, icon vector đồng nhất, số liệu tốc độ/ETA dạng `tabular-nums`, hộp thoại xác nhận 2 lớp chống ghi nhầm USB, nhật ký kỹ thuật sao chép nhanh.
 - **Bộ biểu tượng mới**: Vector SVG/PNG cho Linux (`assets/icons/`) và Adaptive Icon + Monochrome Icon cho Android 13+.
 
@@ -67,18 +67,18 @@ Tải bản đóng gói sẵn tại [Releases](https://github.com/Reno-666/Rufus
 
 ```bash
 # Chạy ngay KHÔNG cần cài đặt (AppImage — mọi distro Linux x86_64)
-chmod +x RufusX-v1.1.0-x86_64.AppImage
-./RufusX-v1.1.0-x86_64.AppImage
+chmod +x RufusX-v1.2.0-x86_64.AppImage
+./RufusX-v1.2.0-x86_64.AppImage
 
 # Arch Linux / EndeavourOS / Manjaro
-sudo pacman -U RufusX-v1.1.0-arch-linux-any.pkg.tar.zst
+sudo pacman -U RufusX-v1.2.0-arch-linux-any.pkg.tar.zst
 
 # Ubuntu / Debian / Linux Mint
-sudo apt install ./RufusX-v1.1.0-linux-all.deb
+sudo apt install ./RufusX-v1.2.0-linux-all.deb
 
 # Portable (.tar.gz)
-tar -xzf RufusX-v1.1.0-linux-portable.tar.gz
-cd RufusX-v1.1.0-linux-portable
+tar -xzf RufusX-v1.2.0-linux-portable.tar.gz
+cd RufusX-v1.2.0-linux-portable
 ./rufusx-run.sh   # hoặc ./install.sh để thêm vào menu ứng dụng
 ```
 

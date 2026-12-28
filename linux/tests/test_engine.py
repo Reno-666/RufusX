@@ -168,6 +168,14 @@ class TestFlashHelperOnFileTarget(unittest.TestCase):
         assert img is not None
         self.assertEqual(os.path.getsize(img), 1048576)
 
+    def test_rescue_catalog_has_requested_distros(self) -> None:
+        from engine.rescue_catalog import RESCUE_CATALOG
+
+        ids = {item.id for item in RESCUE_CATALOG}
+        for req in ("win10", "win11", "ghost_win10", "ghost_win11", "hirens", "cachyos", "endeavouros", "debian"):
+            self.assertIn(req, ids)
+        self.assertGreaterEqual(len(RESCUE_CATALOG), 22)
+
 
 if __name__ == "__main__":
     unittest.main()

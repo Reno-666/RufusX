@@ -14,15 +14,23 @@
                 android:startY="0"
                 android:type="linear">
                 <item android:color="#FF1E293B" android:offset="0" />
-                <item android:color="#FF0F172A" android:offset="0.55" />
-                <item android:color="#FF090E1A" android:offset="1" />
+                <item android:color="#FF0F172A" android:offset="0.52" />
+                <item android:color="#FF07131E" android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,18 A36,36 0 1,0 54,90 A36,36 0 1,0 54,18 Z"
-        android:strokeWidth="0.9"
-        android:strokeAlpha="0.35"
-        android:strokeColor="#334155" />
+    <!-- Quầng ánh sáng cực quang góc trên phải -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="82"
+                android:centerY="24"
+                android:gradientRadius="72"
+                android:type="radial">
+                <item android:color="#7A10B981" android:offset="0" />
+                <item android:color="#3806B6D4" android:offset="0.48" />
+                <item android:color="#000F172A" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

@@ -16,7 +16,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(ROOT_DIR)
@@ -49,7 +49,7 @@ ICON_PATH = next(
 
 from engine.device_manager import UsbDevice, list_usb_devices  # noqa: E402
 from engine.iso_inspector import ImageInfo, compute_checksums, format_bytes, inspect_image  # noqa: E402
-from engine.rescue_catalog import RESCUE_CATALOG  # noqa: E402
+from engine.rescue_catalog import RESCUE_CATALOG, RESCUE_GROUPS, RescueIsoItem  # noqa: E402
 
 
 def format_eta(seconds: int) -> str:
@@ -62,11 +62,16 @@ def format_eta(seconds: int) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
+def esc(text: str) -> str:
+    """Thoát ký tự đặc biệt Pango Markup (&, <, >) để AdwActionRow không bị ẩn subtitle."""
+    return GLib.markup_escape_text(text)
+
+
 class RufusXWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title="RufusX — Tạo USB Cứu Hộ")
-        self.set_default_size(860, 740)
-        self.set_size_request(560, 580)
+        self.set_default_size(900, 780)
+        self.set_size_request(600, 620)
 
         self.devices: list[UsbDevice] = []
         self._last_device_sigs: list[tuple] = []
@@ -75,22 +80,39 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.is_busy = False
         self.dark_mode = True
         self.logs: list[str] = []
+        self.rescue_filter_group = "all"
+        self.rescue_search_query = ""
+        self._group_buttons: dict[str, Gtk.ToggleButton] = {}
 
         self._apply_theme_class()
         self._build_ui()
+        self._setup_drag_and_drop()
         self._setup_usb_hotplug_monitor()
         self.refresh_devices(force=True)
-        self.append_log("Khởi động RufusX Linux (tự động theo dõi cắm/rút USB).")
+        self.append_log("Khởi động RufusX v1.2 Linux (tự động nhận USB & kéo-thả ISO).")
+
+    def _setup_drag_and_drop(self) -> None:
+        drop_target = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        drop_target.connect("drop", self._on_file_dropped)
+        self.add_controller(drop_target)
+
+    def _on_file_dropped(self, _target: Gtk.DropTarget, value: object, _x: float, _y: float) -> bool:
+        if self.is_busy or not isinstance(value, Gio.File):
+            return False
+        path = value.get_path()
+        if path and os.path.isfile(path):
+            self.stack.set_visible_child_name("flash")
+            self._load_iso_async(path)
+            return True
+        return False
 
     def _setup_usb_hotplug_monitor(self) -> None:
         """Tự động phát hiện ngay khi người dùng cắm/rút USB (kể cả USB chứa Windows/Linux)."""
         self._vol_monitor = Gio.VolumeMonitor.get()
         for sig in ("drive-connected", "drive-disconnected", "drive-changed", "volume-added", "volume-removed"):
             self._vol_monitor.connect(sig, lambda *_a: self._schedule_hotplug_refresh())
-        # Poll nhẹ mỗi 2 giây khi không bận để bắt cả USB không phát sự kiện volume (ví dụ USB đã xóa phân vùng)
         GLib.timeout_add_seconds(2, self._on_usb_poll_tick)
 
-        # Phím tắt F5 làm mới nhanh
         key_ctrl = Gtk.EventControllerKey()
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
@@ -102,10 +124,8 @@ class RufusXWindow(Adw.ApplicationWindow):
         return False
 
     def _schedule_hotplug_refresh(self) -> None:
-        if self.is_busy:
-            return
-        # Đợi ngắn 600ms để kernel hoàn tất đọc bảng phân vùng USB mới cắm (đặc biệt USB Windows 2 phân vùng)
-        GLib.timeout_add(600, lambda: (self.refresh_devices(force=False), False)[1])
+        if not self.is_busy:
+            GLib.timeout_add(600, lambda: (self.refresh_devices(force=False), False)[1])
 
     def _on_usb_poll_tick(self) -> bool:
         if not self.is_busy:
@@ -127,24 +147,26 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.toast_overlay = Adw.ToastOverlay()
         toolbar_view = Adw.ToolbarView()
 
-        # HeaderBar sạch với icon vector RufusX + ViewSwitcher
         header = Adw.HeaderBar()
         brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        if os.path.isfile(ICON_PATH):
+        if ICON_PATH:
             logo = Gtk.Image.new_from_file(ICON_PATH)
-            logo.set_pixel_size(26)
+            logo.set_pixel_size(28)
             brand_box.append(logo)
         title_lbl = Gtk.Label(label="RufusX")
         title_lbl.add_css_class("title-3")
         brand_box.append(title_lbl)
+        ver_lbl = Gtk.Label(label="v1.2")
+        ver_lbl.add_css_class("rufusx-badge")
+        ver_lbl.add_css_class("rufusx-badge-green")
+        brand_box.append(ver_lbl)
         header.pack_start(brand_box)
 
         self.stack = Adw.ViewStack()
         switcher = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(switcher)
 
-        # Các nút công cụ góc phải (dùng vector symbolic icons chuẩn, không emoji)
-        self.btn_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Làm mới danh sách USB (F5)")
+        self.btn_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Quét lại danh sách USB (F5)")
         self.btn_refresh.connect("clicked", lambda *_: self.refresh_devices(force=True))
         header.pack_end(self.btn_refresh)
 
@@ -158,7 +180,6 @@ class RufusXWindow(Adw.ApplicationWindow):
 
         toolbar_view.add_top_bar(header)
 
-        # 3 trang chính
         self.stack.add_titled_with_icon(self._build_flash_page(), "flash", "Ghi ISO", "media-removable-symbolic")
         self.stack.add_titled_with_icon(self._build_tools_page(), "tools", "Công cụ USB", "applications-system-symbolic")
         self.stack.add_titled_with_icon(self._build_rescue_page(), "rescue", "Kho ISO Cứu Hộ", "security-high-symbolic")
@@ -170,39 +191,89 @@ class RufusXWindow(Adw.ApplicationWindow):
     # ── Trang 1: Ghi ISO ────────────────────────────────────────────────────────
     def _build_flash_page(self) -> Gtk.Widget:
         scroll = Gtk.ScrolledWindow(vexpand=True)
-        clamp = Adw.Clamp(maximum_size=760, margin_top=16, margin_bottom=24, margin_start=16, margin_end=16)
+        clamp = Adw.Clamp(maximum_size=820, margin_top=16, margin_bottom=24, margin_start=16, margin_end=16)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
 
-        # Dải trạng thái an toàn trên cùng
-        status_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        # Hero Status Dashboard 2 thẻ (USB Đích <-> Nguồn ISO)
+        hero_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, homogeneous=True)
+
+        self.hero_usb_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.hero_usb_card.add_css_class("rufusx-hero-card")
+        self.hero_usb_card.add_css_class("rufusx-hero-idle")
+        usb_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.hero_usb_dot = Gtk.Box()
+        self.hero_usb_dot.add_css_class("rufusx-dot")
+        self.hero_usb_dot.add_css_class("rufusx-dot-wait")
+        self.hero_usb_dot.set_valign(Gtk.Align.CENTER)
+        usb_cap = Gtk.Label(label="USB ĐÍCH", xalign=0, hexpand=True)
+        usb_cap.add_css_class("caption-heading")
+        usb_cap.add_css_class("rufusx-dim")
+        usb_top.append(self.hero_usb_dot)
+        usb_top.append(usb_cap)
+        self.lbl_hero_usb = Gtk.Label(label="Chưa cắm USB", xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.lbl_hero_usb.add_css_class("title-4")
+        self.lbl_hero_usb_sub = Gtk.Label(label="Cắm USB — tự động nhận ngay", xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.lbl_hero_usb_sub.add_css_class("caption")
+        self.lbl_hero_usb_sub.add_css_class("rufusx-dim")
+        self.hero_usb_card.append(usb_top)
+        self.hero_usb_card.append(self.lbl_hero_usb)
+        self.hero_usb_card.append(self.lbl_hero_usb_sub)
+        hero_row.append(self.hero_usb_card)
+
+        self.hero_iso_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.hero_iso_card.add_css_class("rufusx-hero-card")
+        self.hero_iso_card.add_css_class("rufusx-hero-idle")
+        iso_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.hero_iso_dot = Gtk.Box()
+        self.hero_iso_dot.add_css_class("rufusx-dot")
+        self.hero_iso_dot.add_css_class("rufusx-dot-wait")
+        self.hero_iso_dot.set_valign(Gtk.Align.CENTER)
+        iso_cap = Gtk.Label(label="TỆP ISO / IMG", xalign=0, hexpand=True)
+        iso_cap.add_css_class("caption-heading")
+        iso_cap.add_css_class("rufusx-dim")
+        iso_top.append(self.hero_iso_dot)
+        iso_top.append(iso_cap)
+        self.lbl_hero_iso = Gtk.Label(label="Chưa chọn tệp ảnh", xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.lbl_hero_iso.add_css_class("title-4")
+        self.lbl_hero_iso_sub = Gtk.Label(label="Bấm Chọn tệp hoặc kéo thả ISO vào đây", xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.lbl_hero_iso_sub.add_css_class("caption")
+        self.lbl_hero_iso_sub.add_css_class("rufusx-dim")
+        self.hero_iso_card.append(iso_top)
+        self.hero_iso_card.append(self.lbl_hero_iso)
+        self.hero_iso_card.append(self.lbl_hero_iso_sub)
+        hero_row.append(self.hero_iso_card)
+        box.append(hero_row)
+
+        # Dải bảo vệ hệ thống gọn đẹp
+        status_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         status_strip.add_css_class("rufusx-status-strip")
         shield_icon = Gtk.Image.new_from_icon_name("security-high-symbolic")
-        shield_icon.set_pixel_size(20)
+        shield_icon.set_pixel_size(18)
         status_strip.append(shield_icon)
-        self.lbl_safety = Gtk.Label(
-            label="Khóa an toàn đang bật: ổ đĩa chứa hệ điều hành Linux tự động bị ẩn và chặn ghi.",
+        lbl_safety = Gtk.Label(
+            label="Khóa an toàn bật: ổ hệ điều hành Linux (/, /efi, /boot, /home) luôn bị ẩn và chặn ghi tuyệt đối.",
             xalign=0,
             wrap=True,
             hexpand=True,
         )
-        status_strip.append(self.lbl_safety)
+        status_strip.append(lbl_safety)
         box.append(status_strip)
 
         # Nhóm 1: Thiết bị USB đích
         grp_usb = Adw.PreferencesGroup(title="1. Thiết bị USB đích")
-        btn_inline_refresh = Gtk.Button(label="Quét lại USB")
-        btn_inline_refresh.set_icon_name("view-refresh-symbolic")
+        btn_inline_refresh = Gtk.Button(label="Quét lại")
+        btn_inline_refresh.add_css_class("rufusx-secondary-accent")
         btn_inline_refresh.connect("clicked", lambda *_: self.refresh_devices(force=True))
         grp_usb.set_header_suffix(btn_inline_refresh)
 
-        self.usb_model = Gtk.StringList.new(["Đang quét thiết bị USB..."])
-        self.row_usb = Adw.ComboRow(title="Ổ đĩa USB", subtitle="Tự động phát hiện ngay khi bạn cắm USB vào máy", model=self.usb_model)
-        self.row_usb.connect("notify::selected", lambda *_: self._update_action_state())
+        self.usb_model = Gtk.StringList.new(["Chưa phát hiện USB"])
+        self.row_usb = Adw.ComboRow(title="Ổ đĩa USB", subtitle="Tự động nhận ngay khi cắm USB vào máy", model=self.usb_model)
+        self.row_usb.connect("notify::selected", lambda *_: self._on_usb_selected())
         grp_usb.add(self.row_usb)
 
         self.row_fixed_usb = Adw.SwitchRow(
             title="Hiện ổ cứng gắn ngoài USB cố định (> 256 GB)",
-            subtitle="Tương đương tùy chọn nâng cao trong Rufus (vẫn chặn tuyệt đối ổ hệ thống)",
+            subtitle="Dành cho hộp SSD/HDD di động (vẫn chặn tuyệt đối ổ chứa hệ điều hành)",
         )
         self.row_fixed_usb.connect("notify::active", lambda *_: self.refresh_devices(force=True))
         grp_usb.add(self.row_fixed_usb)
@@ -212,18 +283,17 @@ class RufusXWindow(Adw.ApplicationWindow):
         grp_iso = Adw.PreferencesGroup(title="2. Nguồn tệp ISO / IMG")
         self.row_iso = Adw.ActionRow(
             title="Chưa chọn tệp ảnh",
-            subtitle="Hỗ trợ .iso, .img, .raw, .bin và tệp nén trực tiếp .gz, .xz, .zst, .bz2",
+            subtitle="Kéo thả tệp .iso / .img vào cửa sổ hoặc bấm nút bên phải (hỗ trợ cả .gz, .xz, .zst, .bz2)",
         )
         btn_pick = Gtk.Button(label="Chọn tệp ISO", valign=Gtk.Align.CENTER)
-        btn_pick.add_css_class("suggested-action")
+        btn_pick.add_css_class("rufusx-secondary-accent")
         btn_pick.connect("clicked", self._on_pick_iso)
         self.row_iso.add_suffix(btn_pick)
         grp_iso.add(self.row_iso)
-
-        # Thanh huy hiệu phân tích ISO + nút kiểm tra SHA-256
-        self.iso_meta_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_top=4)
-        self.iso_meta_box.set_visible(False)
         box.append(grp_iso)
+
+        self.iso_meta_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.iso_meta_box.set_visible(False)
         box.append(self.iso_meta_box)
 
         self.iso_warning_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -235,30 +305,31 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.iso_warning_box.append(self.lbl_iso_warning)
         box.append(self.iso_warning_box)
 
-        # Nhóm 3: Tùy chọn ghi & định dạng
+        # Nhóm 3: Chế độ ghi & Cấu hình khởi động (nhãn ngắn gọn, không bị cắt ...)
         grp_opts = Adw.PreferencesGroup(title="3. Chế độ ghi & Cấu hình khởi động")
-        self.mode_model = Gtk.StringList.new(
-            [
-                "Chế độ DD / Raw (Linux ISO, Android-x86/BlissOS, Rescue, Ventoy, .img)",
-                "Chế độ Windows / ISO UEFI:NTFS chuẩn Rufus (Boot được Windows 7/10/11)",
-            ]
+        self.mode_model = Gtk.StringList.new(["DD / Raw", "Windows UEFI:NTFS"])
+        self.row_mode = Adw.ComboRow(
+            title="Chế độ ghi",
+            subtitle="DD / Raw cho Linux, Android PC, Rescue, Ventoy · Windows UEFI:NTFS cho Win 7/10/11",
+            model=self.mode_model,
         )
-        self.row_mode = Adw.ComboRow(title="Chế độ ghi", model=self.mode_model)
         self.row_mode.connect("notify::selected", self._on_mode_changed)
         grp_opts.add(self.row_mode)
 
-        self.scheme_model = Gtk.StringList.new(["GPT (UEFI hiện đại)", "MBR (BIOS cũ / UEFI-CSM)"])
-        self.row_scheme = Adw.ComboRow(title="Sơ đồ phân vùng", model=self.scheme_model)
+        self.scheme_model = Gtk.StringList.new(["GPT (UEFI)", "MBR (BIOS / UEFI)"])
+        self.row_scheme = Adw.ComboRow(
+            title="Sơ đồ phân vùng",
+            subtitle="Chọn GPT cho PC/Laptop hiện đại, hoặc MBR cho máy đời cũ chỉ có Legacy BIOS",
+            model=self.scheme_model,
+        )
         grp_opts.add(self.row_scheme)
 
-        self.fs_model = Gtk.StringList.new(
-            [
-                "exFAT + UEFI:NTFS (Khuyên dùng Windows ISO > 4 GB, không cần ntfs-3g)",
-                "NTFS + UEFI:NTFS (Chuẩn Rufus Windows, cần cài ntfs-3g)",
-                "FAT32 (UEFI gốc / Secure Boot, giới hạn 4 GB/tệp trừ khi có wimsplit)",
-            ]
+        self.fs_model = Gtk.StringList.new(["exFAT + UEFI:NTFS", "NTFS + UEFI:NTFS", "FAT32"])
+        self.row_fs = Adw.ComboRow(
+            title="Hệ thống tệp",
+            subtitle="exFAT + UEFI:NTFS boot được Windows > 4 GB ngay không cần cài thêm ntfs-3g",
+            model=self.fs_model,
         )
-        self.row_fs = Adw.ComboRow(title="Hệ thống tệp", model=self.fs_model)
         grp_opts.add(self.row_fs)
 
         self.row_label = Adw.EntryRow(title="Nhãn ổ đĩa (Volume Label)", text="RUFUSX_BOOT")
@@ -266,18 +337,17 @@ class RufusXWindow(Adw.ApplicationWindow):
 
         self.row_verify = Adw.SwitchRow(
             title="Xác minh SHA-256 sau khi ghi",
-            subtitle="Đọc lại toàn bộ dữ liệu trên USB để đảm bảo không lỗi bit (chế độ DD)",
+            subtitle="Đọc ngược lại dữ liệu trên USB để chắc chắn không lỗi bit (chế độ DD)",
             active=True,
         )
         grp_opts.add(self.row_verify)
 
-        # Tùy chỉnh Windows User Experience chuẩn Rufus 4.16
         self.exp_wue = Adw.ExpanderRow(
-            title="Tùy chỉnh Windows User Experience (Rufus 4.16)",
-            subtitle="Tự tạo autounattend.xml khi ghi Windows ISO ở chế độ ISO File-Copy",
+            title="Windows User Experience (Rufus 4.16)",
+            subtitle="Tự tạo autounattend.xml bỏ qua TPM 2.0, Secure Boot, RAM & tài khoản Microsoft",
         )
         self.row_wue_enable = Adw.SwitchRow(title="Bật tạo autounattend.xml", active=True)
-        self.row_wue_req = Adw.SwitchRow(title="Bỏ qua yêu cầu TPM 2.0, Secure Boot & 4 GB RAM", active=True)
+        self.row_wue_req = Adw.SwitchRow(title="Bỏ qua kiểm tra TPM 2.0, Secure Boot và 4 GB RAM", active=True)
         self.row_wue_msa = Adw.SwitchRow(title="Bỏ qua bắt buộc tài khoản Microsoft Online", active=True)
         self.row_wue_privacy = Adw.SwitchRow(title="Tắt câu hỏi thu thập dữ liệu quyền riêng tư", active=True)
         self.row_wue_classic = Adw.SwitchRow(title="Khôi phục menu chuột phải cổ điển Windows 11", active=True)
@@ -294,15 +364,15 @@ class RufusXWindow(Adw.ApplicationWindow):
         grp_opts.add(self.exp_wue)
         box.append(grp_opts)
 
-        # Khu vực tiến độ & nút CTA chính
-        progress_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        # Khu vực tiến độ & CTA chính
+        progress_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         progress_card.add_css_class("rufusx-card")
 
         top_stat = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.lbl_stage = Gtk.Label(label="Sẵn sàng ghi USB cứu hộ.", xalign=0, hexpand=True)
+        self.lbl_stage = Gtk.Label(label="Sẵn sàng ghi USB cứu hộ.", xalign=0, hexpand=True, wrap=True)
         self.lbl_speed = Gtk.Label(label="0.0 MB/s · ETA --:--", xalign=1)
         self.lbl_speed.add_css_class("rufusx-tabular")
-        self.lbl_speed.add_css_class("dim-label")
+        self.lbl_speed.add_css_class("rufusx-dim")
         top_stat.append(self.lbl_stage)
         top_stat.append(self.lbl_speed)
         progress_card.append(top_stat)
@@ -314,12 +384,12 @@ class RufusXWindow(Adw.ApplicationWindow):
 
         action_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin_top=4)
         self.btn_checksum = Gtk.Button(label="Kiểm tra SHA-256")
+        self.btn_checksum.add_css_class("rufusx-secondary-accent")
         self.btn_checksum.connect("clicked", self._on_compute_checksum)
         self.btn_checksum.set_sensitive(False)
         action_row.append(self.btn_checksum)
 
-        spacer = Gtk.Box(hexpand=True)
-        action_row.append(spacer)
+        action_row.append(Gtk.Box(hexpand=True))
 
         self.btn_stop = Gtk.Button(label="Dừng khẩn cấp")
         self.btn_stop.add_css_class("rufusx-danger")
@@ -342,32 +412,26 @@ class RufusXWindow(Adw.ApplicationWindow):
     # ── Trang 2: Công cụ USB ────────────────────────────────────────────────────
     def _build_tools_page(self) -> Gtk.Widget:
         scroll = Gtk.ScrolledWindow(vexpand=True)
-        clamp = Adw.Clamp(maximum_size=760, margin_top=16, margin_bottom=24, margin_start=16, margin_end=16)
+        clamp = Adw.Clamp(maximum_size=820, margin_top=16, margin_bottom=24, margin_start=16, margin_end=16)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
 
         grp_fmt = Adw.PreferencesGroup(
             title="Cứu & Định dạng nhanh USB",
-            description="Xóa sạch phân vùng Hybrid ISO/GPT lỗi và khôi phục USB về 1 phân vùng đầy dung lượng.",
+            description="Xóa sạch phân vùng Hybrid ISO / UEFI:NTFS lỗi ở cả đầu và cuối đĩa rồi khôi phục đầy dung lượng.",
         )
-        self.fmt_scheme = Adw.ComboRow(
-            title="Bảng phân vùng",
-            model=Gtk.StringList.new(["GPT (Khuyên dùng)", "MBR (Tương thích rộng TV/BIOS cũ)"]),
-        )
-        self.fmt_fs = Adw.ComboRow(
-            title="Định dạng mới",
-            model=Gtk.StringList.new(["FAT32", "exFAT", "ext4 (Linux)"]),
-        )
+        self.fmt_scheme = Adw.ComboRow(title="Bảng phân vùng", model=Gtk.StringList.new(["GPT", "MBR"]))
+        self.fmt_fs = Adw.ComboRow(title="Định dạng mới", model=Gtk.StringList.new(["FAT32", "exFAT", "ext4"]))
         self.fmt_label = Adw.EntryRow(title="Nhãn ổ đĩa mới", text="RUFUSX_USB")
         grp_fmt.add(self.fmt_scheme)
         grp_fmt.add(self.fmt_fs)
         grp_fmt.add(self.fmt_label)
 
         row_fmt_act = Adw.ActionRow(
-            title="Thực hiện xóa sạch và định dạng USB đang chọn",
-            subtitle="Áp dụng lên thiết bị USB được chọn ở tab Ghi ISO",
+            title="Xóa sạch và định dạng USB đang chọn",
+            subtitle="Áp dụng trực tiếp lên thiết bị USB đang chọn ở tab Ghi ISO",
         )
         self.btn_format = Gtk.Button(label="Định dạng USB", valign=Gtk.Align.CENTER)
-        self.btn_format.add_css_class("destructive-action")
+        self.btn_format.add_css_class("rufusx-danger")
         self.btn_format.connect("clicked", self._on_confirm_format)
         row_fmt_act.add_suffix(self.btn_format)
         grp_fmt.add(row_fmt_act)
@@ -376,18 +440,20 @@ class RufusXWindow(Adw.ApplicationWindow):
         grp_diag = Adw.PreferencesGroup(title="Chẩn đoán & An toàn phần cứng")
         row_bb = Adw.ActionRow(
             title="Quét lỗi khối (Bad Blocks — Chỉ đọc)",
-            subtitle="Kiểm tra khả năng đọc tuần tự của USB mà không xóa dữ liệu đang có",
+            subtitle="Kiểm tra khả năng đọc tuần tự của USB mà không xóa dữ liệu hiện có",
         )
         self.btn_badblocks = Gtk.Button(label="Bắt đầu quét", valign=Gtk.Align.CENTER)
+        self.btn_badblocks.add_css_class("rufusx-secondary-accent")
         self.btn_badblocks.connect("clicked", self._on_run_badblocks)
         row_bb.add_suffix(self.btn_badblocks)
         grp_diag.add(row_bb)
 
         row_eject = Adw.ActionRow(
-            title="Ngắt kết nối & tắt nguồn USB an toàn",
-            subtitle="Gỡ phân vùng và ngắt điện cổng USB trước khi rút cắm sang máy tính hỏng",
+            title="Ngắt kết nối và tắt nguồn USB an toàn",
+            subtitle="Gỡ toàn bộ phân vùng và ngắt điện cổng USB trước khi rút cắm sang máy tính hỏng",
         )
         self.btn_eject = Gtk.Button(label="Đẩy USB an toàn", valign=Gtk.Align.CENTER)
+        self.btn_eject.add_css_class("rufusx-secondary-accent")
         self.btn_eject.connect("clicked", self._on_eject_usb)
         row_eject.add_suffix(self.btn_eject)
         grp_diag.add(row_eject)
@@ -397,30 +463,138 @@ class RufusXWindow(Adw.ApplicationWindow):
         scroll.set_child(clamp)
         return scroll
 
-    # ── Trang 3: Kho ISO Cứu Hộ ─────────────────────────────────────────────────
+    # ── Trang 3: Kho 22 ISO Cứu Hộ (Tìm kiếm + Lọc danh mục + Thẻ đẹp) ─────────
     def _build_rescue_page(self) -> Gtk.Widget:
         scroll = Gtk.ScrolledWindow(vexpand=True)
-        clamp = Adw.Clamp(maximum_size=760, margin_top=16, margin_bottom=24, margin_start=16, margin_end=16)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        clamp = Adw.Clamp(maximum_size=820, margin_top=16, margin_bottom=24, margin_start=16, margin_end=16)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
 
-        grp = Adw.PreferencesGroup(
-            title="Bộ sưu tập ISO Cứu Hộ Máy Tính Chính Chủ",
-            description="Tải trực tiếp từ trang chủ chính thức khi cần cứu máy tính bị hỏng, sau đó chọn tệp vừa tải ở tab Ghi ISO.",
+        head_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        h_title = Gtk.Label(label=f"Kho ISO Cứu Hộ & Hệ Điều Hành ({len(RESCUE_CATALOG)} bản)", xalign=0)
+        h_title.add_css_class("title-2")
+        h_sub = Gtk.Label(
+            label="Tìm nhanh Windows (gốc & Ghost Spectre), CachyOS, EndeavourOS, Debian, công cụ cứu hộ và Android PC.",
+            xalign=0,
+            wrap=True,
         )
-        for item in RESCUE_CATALOG:
-            row = Adw.ActionRow(
-                title=f"{item.name}  ({item.size_hint})",
-                subtitle=f"{item.category} · Khuyên dùng: {item.recommended_mode}\n{item.summary}",
-            )
-            btn = Gtk.Button(label="Mở trang tải", valign=Gtk.Align.CENTER)
-            btn.connect("clicked", lambda _b, url=item.download_url: self._open_url(url))
-            row.add_suffix(btn)
-            grp.add(row)
-        box.append(grp)
+        h_sub.add_css_class("rufusx-dim")
+        head_box.append(h_title)
+        head_box.append(h_sub)
+        box.append(head_box)
+
+        # Ô tìm kiếm tức thì
+        search_entry = Gtk.SearchEntry(placeholder_text="Tìm kiếm nhanh: Ghost Spectre, Win 10, CachyOS, Endeavour, Debian...")
+        search_entry.connect("search-changed", self._on_rescue_search_changed)
+        box.append(search_entry)
+
+        # Thanh chip lọc nhóm
+        chip_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for gid, label in RESCUE_GROUPS:
+            count = len(RESCUE_CATALOG) if gid == "all" else sum(1 for i in RESCUE_CATALOG if i.group == gid)
+            btn = Gtk.ToggleButton(label=f"{label} ({count})", active=(gid == "all"))
+            btn.add_css_class("rufusx-chip")
+            btn.connect("toggled", self._on_rescue_group_toggled, gid)
+            self._group_buttons[gid] = btn
+            chip_row.append(btn)
+        box.append(chip_row)
+
+        self.rescue_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.append(self.rescue_list_box)
+        self._render_rescue_cards()
 
         clamp.set_child(box)
         scroll.set_child(clamp)
         return scroll
+
+    def _on_rescue_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        self.rescue_search_query = entry.get_text().strip().lower()
+        self._render_rescue_cards()
+
+    def _on_rescue_group_toggled(self, btn: Gtk.ToggleButton, gid: str) -> None:
+        if not btn.get_active():
+            if self.rescue_filter_group == gid:
+                btn.set_active(True)
+            return
+        self.rescue_filter_group = gid
+        for other_id, other_btn in self._group_buttons.items():
+            if other_id != gid and other_btn.get_active():
+                other_btn.set_active(False)
+        self._render_rescue_cards()
+
+    def _render_rescue_cards(self) -> None:
+        child = self.rescue_list_box.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.rescue_list_box.remove(child)
+            child = nxt
+
+        q = self.rescue_search_query
+        filtered = [
+            item
+            for item in RESCUE_CATALOG
+            if (self.rescue_filter_group == "all" or item.group == self.rescue_filter_group)
+            and (
+                not q
+                or q in item.name.lower()
+                or q in item.category.lower()
+                or q in item.summary.lower()
+            )
+        ]
+
+        if not filtered:
+            empty = Gtk.Label(label="Không tìm thấy bản ISO phù hợp với từ khóa vừa nhập.", margin_top=24)
+            empty.add_css_class("rufusx-dim")
+            self.rescue_list_box.append(empty)
+            return
+
+        group_badge_cls = {
+            "windows": "rufusx-badge-blue",
+            "linux": "rufusx-badge-green",
+            "rescue": "rufusx-badge-amber",
+            "android": "rufusx-badge-cyan",
+        }
+
+        for item in filtered:
+            self.rescue_list_box.append(self._make_rescue_card(item, group_badge_cls.get(item.group, "rufusx-badge-blue")))
+
+    def _make_rescue_card(self, item: RescueIsoItem, badge_cls: str) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        card.add_css_class("rufusx-iso-card")
+
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_name = Gtk.Label(label=item.name, xalign=0)
+        lbl_name.add_css_class("title-4")
+        top.append(lbl_name)
+
+        lbl_cat = Gtk.Label(label=item.category)
+        lbl_cat.add_css_class("rufusx-badge")
+        lbl_cat.add_css_class(badge_cls)
+        top.append(lbl_cat)
+
+        lbl_sz = Gtk.Label(label=item.size_hint)
+        lbl_sz.add_css_class("caption")
+        lbl_sz.add_css_class("rufusx-tabular")
+        lbl_sz.add_css_class("rufusx-dim")
+        top.append(lbl_sz)
+        left.append(top)
+
+        lbl_sum = Gtk.Label(label=item.summary, xalign=0, wrap=True)
+        lbl_sum.add_css_class("rufusx-dim")
+        left.append(lbl_sum)
+
+        lbl_mode = Gtk.Label(label=f"Chế độ khuyên dùng: {item.recommended_mode}", xalign=0)
+        lbl_mode.add_css_class("caption")
+        left.append(lbl_mode)
+
+        card.append(left)
+
+        btn = Gtk.Button(label="Mở trang tải", valign=Gtk.Align.CENTER)
+        btn.add_css_class("rufusx-secondary-accent")
+        btn.connect("clicked", lambda _b, url=item.download_url: self._open_url(url))
+        card.append(btn)
+        return card
 
     # ── Xử lý thiết bị & tệp ISO ────────────────────────────────────────────────
     def refresh_devices(self, force: bool = True) -> None:
@@ -440,10 +614,9 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.devices = new_devices
         self._last_device_sigs = new_sigs
 
-        labels = [d.display_name for d in self.devices] if self.devices else ["Chưa phát hiện thiết bị USB"]
+        labels = [d.display_name for d in self.devices] if self.devices else ["Chưa phát hiện USB"]
         self.usb_model.splice(0, self.usb_model.get_n_items(), labels)
 
-        # Giữ nguyên thiết bị người dùng đang chọn nếu vẫn đang cắm
         sel_idx = 0
         if prev_path:
             for i, d in enumerate(self.devices):
@@ -451,11 +624,26 @@ class RufusXWindow(Adw.ApplicationWindow):
                     sel_idx = i
                     break
         self.row_usb.set_selected(sel_idx)
-        self.row_usb.set_subtitle(
-            f"Tìm thấy {len(self.devices)} thiết bị USB (tự động cập nhật khi cắm/rút)"
-            if self.devices
-            else "Hãy cắm USB vào máy — RufusX sẽ tự nhận diện ngay"
-        )
+        self._on_usb_selected()
+
+    def _on_usb_selected(self) -> None:
+        dev = self._current_device()
+        if dev:
+            self.row_usb.set_subtitle(esc(f"Đã chọn {dev.path} · Tự động cập nhật khi cắm/rút USB"))
+            title = " ".join(p for p in (dev.vendor, dev.model) if p).strip() or dev.name
+            extra = f" · {', '.join(dev.partition_labels[:2])}" if dev.partition_labels else ""
+            self.lbl_hero_usb.set_label(title)
+            self.lbl_hero_usb_sub.set_label(f"{format_bytes(dev.size_bytes)} · {dev.usb_speed_label or 'USB'} [{dev.path}]{extra}")
+            self.hero_usb_card.remove_css_class("rufusx-hero-idle")
+            self.hero_usb_dot.remove_css_class("rufusx-dot-wait")
+            self.hero_usb_dot.add_css_class("rufusx-dot-ready")
+        else:
+            self.row_usb.set_subtitle("Cắm USB vào máy — RufusX sẽ tự nhận diện ngay")
+            self.lbl_hero_usb.set_label("Chưa cắm USB")
+            self.lbl_hero_usb_sub.set_label("Cắm USB — tự động nhận ngay")
+            self.hero_usb_card.add_css_class("rufusx-hero-idle")
+            self.hero_usb_dot.remove_css_class("rufusx-dot-ready")
+            self.hero_usb_dot.add_css_class("rufusx-dot-wait")
         self._update_action_state()
 
     def _current_device(self) -> UsbDevice | None:
@@ -497,9 +685,8 @@ class RufusXWindow(Adw.ApplicationWindow):
         if not gfile:
             return
         path = gfile.get_path()
-        if not path:
-            return
-        self._load_iso_async(path)
+        if path:
+            self._load_iso_async(path)
 
     def _load_iso_async(self, path: str) -> None:
         self.lbl_stage.set_label("Đang phân tích cấu trúc tệp ISO...")
@@ -515,12 +702,18 @@ class RufusXWindow(Adw.ApplicationWindow):
 
     def _apply_image_info(self, info: ImageInfo) -> None:
         self.selected_image = info
-        self.row_iso.set_title(info.filename)
-        self.row_iso.set_subtitle(f"{info.size_human} · {info.path}")
+        self.row_iso.set_title(esc(info.filename))
+        self.row_iso.set_subtitle(esc(f"{info.size_human} · {info.path}"))
         if info.volume_label:
             self.row_label.set_text(info.volume_label[:11])
 
-        # Xóa badge cũ và tạo badge mới
+        mode_tag = "Windows UEFI:NTFS" if info.recommended_mode == "iso_uefi" else "DD / Raw"
+        self.lbl_hero_iso.set_label(info.filename)
+        self.lbl_hero_iso_sub.set_label(f"{info.size_human} · Đề xuất: {mode_tag}")
+        self.hero_iso_card.remove_css_class("rufusx-hero-idle")
+        self.hero_iso_dot.remove_css_class("rufusx-dot-wait")
+        self.hero_iso_dot.add_css_class("rufusx-dot-ready")
+
         child = self.iso_meta_box.get_first_child()
         while child:
             nxt = child.get_next_sibling()
@@ -533,7 +726,7 @@ class RufusXWindow(Adw.ApplicationWindow):
         if info.is_windows_iso:
             badges.append(("Windows Installer ISO", "rufusx-badge-green"))
         if info.is_android_iso:
-            badges.append(("Android-x86 / PC ISO", "rufusx-badge-green"))
+            badges.append(("Android-x86 / PC ISO", "rufusx-badge-cyan"))
         if info.is_hybrid_mbr or info.is_gpt:
             badges.append(("Hybrid Bootable", "rufusx-badge-green"))
         elif info.has_uefi_boot:
@@ -556,27 +749,24 @@ class RufusXWindow(Adw.ApplicationWindow):
         else:
             self.iso_warning_box.set_visible(False)
 
-        # Tự chọn chế độ khuyến nghị & hệ thống tệp khả dụng tốt nhất
         if info.recommended_mode == "iso_uefi":
             self.row_mode.set_selected(1)
             if info.has_large_wim or info.is_windows_iso:
-                has_ntfs = bool(shutil.which("mkfs.ntfs") or shutil.which("mkntfs"))
                 has_exfat = bool(shutil.which("mkfs.exfat"))
+                has_ntfs = bool(shutil.which("mkfs.ntfs") or shutil.which("mkntfs"))
                 if has_exfat:
-                    self.row_fs.set_selected(0)  # exFAT + UEFI:NTFS
+                    self.row_fs.set_selected(0)
                 elif has_ntfs:
-                    self.row_fs.set_selected(1)  # NTFS + UEFI:NTFS
+                    self.row_fs.set_selected(1)
                 else:
-                    self.row_fs.set_selected(2)  # FAT32
+                    self.row_fs.set_selected(2)
             else:
                 self.row_fs.set_selected(2)
         else:
             self.row_mode.set_selected(0)
 
         self.lbl_stage.set_label("Đã phân tích xong tệp ảnh. Sẵn sàng ghi USB.")
-        self.append_log(
-            f"Đã nạp ảnh: {info.filename} ({info.size_human}) | Đề xuất: {info.recommended_mode}"
-        )
+        self.append_log(f"Đã nạp ảnh: {info.filename} ({info.size_human}) | Đề xuất: {info.recommended_mode}")
         self._update_action_state()
 
     def _update_action_state(self) -> None:
@@ -599,7 +789,7 @@ class RufusXWindow(Adw.ApplicationWindow):
             self._show_toast("Tệp ảnh lớn hơn dung lượng USB đích!")
             return
 
-        mode_name = "DD / Raw" if self.row_mode.get_selected() == 0 else "ISO File-Copy (UEFI)"
+        mode_name = "DD / Raw" if self.row_mode.get_selected() == 0 else "Windows UEFI:NTFS (Chuẩn Rufus)"
         dlg = Adw.AlertDialog(
             heading="Cảnh báo: Toàn bộ dữ liệu trên USB sẽ bị xóa!",
             body=(
@@ -666,7 +856,7 @@ class RufusXWindow(Adw.ApplicationWindow):
         label = self.fmt_label.get_text().strip() or "RUFUSX_USB"
 
         dlg = Adw.AlertDialog(
-            heading="Xác nhận xóa sạch & định dạng USB?",
+            heading="Xác nhận xóa sạch và định dạng USB?",
             body=(
                 f"Thiết bị: {dev.display_name}\n"
                 f"Phân vùng mới: {scheme.upper()} / {fs.upper()} (Nhãn: {label})\n\n"
@@ -695,7 +885,6 @@ class RufusXWindow(Adw.ApplicationWindow):
         self._run_privileged_helper(["badblocks", "--device", dev.path])
 
     def _prepare_root_accessible_helper(self, helper_args: list[str]) -> tuple[str, list[str]]:
-        """Khi chạy từ AppImage (FUSE mount), root không đọc được /tmp/.mount_*: sao chép tạm helper + uefi-ntfs.img."""
         if not ROOT_DIR.startswith("/tmp/.mount_") and not os.environ.get("APPDIR"):
             return HELPER_PATH, helper_args
         stage_dir = f"/tmp/rufusx-helper-{os.getuid()}"
@@ -740,12 +929,7 @@ class RufusXWindow(Adw.ApplicationWindow):
 
         def worker() -> None:
             try:
-                proc = subprocess.Popen(
-                    full_cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
+                proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 self.active_proc = proc
                 assert proc.stdout is not None
                 done_seen = False
@@ -768,7 +952,7 @@ class RufusXWindow(Adw.ApplicationWindow):
                 if not done_seen:
                     if rc == 0:
                         GLib.idle_add(self._finish_task, True, "Hoàn tất tác vụ.")
-                    elif rc == 126 or rc == 127:
+                    elif rc in (126, 127):
                         GLib.idle_add(self._finish_task, False, "Đã hủy xác thực quyền quản trị (pkexec).")
                     else:
                         GLib.idle_add(self._finish_task, False, stderr_txt or f"Tác vụ dừng với mã lỗi {rc}.")
@@ -811,7 +995,7 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.append_log(("[OK] " if ok else "[LỖI] ") + message)
         self._show_toast(message)
         self._update_action_state()
-        self.refresh_devices()
+        self.refresh_devices(force=True)
 
     def _on_cancel_task(self, *_args: object) -> None:
         if self.active_proc and self.active_proc.poll() is None:
@@ -831,9 +1015,7 @@ class RufusXWindow(Adw.ApplicationWindow):
             try:
                 sha, md5 = compute_checksums(
                     img.path,
-                    on_progress=lambda done, total: GLib.idle_add(
-                        self._update_checksum_progress, done, total
-                    ),
+                    on_progress=lambda done, total: GLib.idle_add(self._update_checksum_progress, done, total),
                 )
                 GLib.idle_add(self._show_checksum_dialog, img.filename, sha, md5)
             except Exception as exc:  # noqa: BLE001
@@ -855,17 +1037,11 @@ class RufusXWindow(Adw.ApplicationWindow):
         self.append_log(f"SHA-256 ({filename}): {sha256}")
         self.append_log(f"MD5     ({filename}): {md5}")
 
-        dlg = Adw.AlertDialog(
-            heading=f"Mã kiểm tra: {filename}",
-            body=f"SHA-256:\n{sha256}\n\nMD5:\n{md5}",
-        )
+        dlg = Adw.AlertDialog(heading=f"Mã kiểm tra: {filename}", body=f"SHA-256:\n{sha256}\n\nMD5:\n{md5}")
         dlg.add_response("copy", "Sao chép SHA-256")
         dlg.add_response("close", "Đóng")
         dlg.set_default_response("close")
-        dlg.connect(
-            "response",
-            lambda _d, resp: self._copy_clipboard(sha256) if resp == "copy" else None,
-        )
+        dlg.connect("response", lambda _d, resp: self._copy_clipboard(sha256) if resp == "copy" else None)
         dlg.present(self)
 
     def _on_eject_usb(self, *_args: object) -> None:
@@ -878,7 +1054,7 @@ class RufusXWindow(Adw.ApplicationWindow):
         subprocess.run(["udisksctl", "power-off", "-b", dev.path], capture_output=True, check=False)
         self.append_log(f"Đã gửi lệnh tắt nguồn an toàn cho {dev.path}.")
         self._show_toast(f"Đã đẩy an toàn {dev.path}. Bạn có thể rút USB.")
-        self.refresh_devices()
+        self.refresh_devices(force=True)
 
     def _on_toggle_theme(self, *_args: object) -> None:
         self.dark_mode = not self.dark_mode
